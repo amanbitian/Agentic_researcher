@@ -3,7 +3,7 @@
     python scripts/run_verifier_bench.py          rules only; no model, no network
     python scripts/run_verifier_bench.py --live   also each configured Studio model, and the two together (opt-in)
 
-A case is "accepted" when the claim would be published as supported. Results go to evals/reports/.
+A case is "accepted" when the claim would be published as supported. Results go to evals/benchmarks/.
 """
 from __future__ import annotations
 
@@ -102,7 +102,7 @@ def main() -> int:
                 svc.db.close()
     else:
         Settings()  # the offline path needs no configuration
-    folder = ROOT / "evals" / "reports"
+    folder = ROOT / "evals" / "benchmarks"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"verifier-{report['created_at'].replace(':', '').replace('+0000', 'Z')}.json"
     path.write_text(json.dumps(report, indent=1), encoding="utf-8")

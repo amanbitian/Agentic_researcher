@@ -3,7 +3,7 @@
     python scripts/bench_concurrency.py
 
 Sends the same eight verification-sized prompts at 1, 2 and 4 in flight and records wall time and throughput.
-Results go to evals/reports/. Nothing is changed: set inference.max_concurrency_per_alias yourself.
+Results go to evals/benchmarks/. Nothing is changed: set inference.max_concurrency_per_alias yourself.
 """
 from __future__ import annotations
 
@@ -61,7 +61,8 @@ def main() -> int:
                     svc.db.close()
                 report["rows"].append(row)
                 print(row, flush=True)
-    path = ROOT / "evals" / "reports" / f"concurrency-{report['created_at'].replace(':', '').replace('+0000', 'Z')}.json"
+    (ROOT / "evals" / "benchmarks").mkdir(parents=True, exist_ok=True)
+    path = ROOT / "evals" / "benchmarks" / f"concurrency-{report['created_at'].replace(':', '').replace('+0000', 'Z')}.json"
     path.write_text(json.dumps(report, indent=1), encoding="utf-8")
     print(f"Written {path}")
     return 1 if any("error" in r for r in report["rows"]) else 0

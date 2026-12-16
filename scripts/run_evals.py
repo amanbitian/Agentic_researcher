@@ -334,7 +334,7 @@ def run(live: bool) -> dict:
         live_row,
         ["7 adaptive planning + counter-evidence", "not run", "a rule-based stand-in cannot measure planning quality"],
         ["8 caches (retrieval only)", "measured", f"median query {statistics.median(lexical['cold_ms']):.2f} ms cold, {statistics.median(lexical['warm_ms']):.2f} ms warm"],
-        ["8 batching, routing, concurrency", "measured separately", "scripts/bench_concurrency.py writes concurrency-*.json"],
+        ["8 batching, routing, concurrency", "measured separately", "scripts/bench_concurrency.py writes evals/benchmarks/concurrency-*.json"],
         ["9 whole pipeline", "plumbing only", f"stand-in model: status {pipeline['status']} ({pipeline['stop']}) in {pipeline['seconds']:.2f} s"],
     ]
     tables = [{"title": "Ablation matrix", "columns": ["configuration", "status", "result"], "rows": ablation,

@@ -179,12 +179,14 @@ def metrics(svc=Depends(services)):
 def eval_runs():
     folder = REPO_ROOT / "evals" / "reports"
     items = []
-    for path in sorted(folder.glob("*.json"), reverse=True)[:20]:
+    for path in sorted(folder.glob("*.json"), reverse=True):
         try:
-            items.append({"file": path.name, **json.loads(path.read_text(encoding="utf-8"))})
+            data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-    return {"items": items, "running": _eval_lock.locked()}
+        if isinstance(data, dict) and "tables" in data and "gates" in data:  # only evaluation reports are shown
+            items.append({"file": path.name, **data})
+    return {"items": items[:20], "running": _eval_lock.locked()}
 
 
 @router.post("/evals/runs", status_code=202)

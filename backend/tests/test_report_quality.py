@@ -66,3 +66,14 @@ def test_a_claim_judged_off_the_question_is_not_written_up(svc, start, drive):
     target = svc.db.one("SELECT * FROM claims WHERE run_id=? AND status='supported' LIMIT 1", (run["id"],))
     svc.db.run("UPDATE claims SET answers='[]' WHERE id=?", (target["id"],))
     assert target["id"] not in {c["id"] for c in writer.ranked_findings(svc, run["id"], 50)}
+
+
+def test_the_evaluation_screen_is_only_given_evaluation_reports(tmp_path, monkeypatch):
+    from app.api.v1 import system
+
+    folder = tmp_path / "evals" / "reports"
+    folder.mkdir(parents=True)
+    (folder / "2026.json").write_text('{"tables": [], "gates": []}', encoding="utf-8")
+    (folder / "z-benchmark.json").write_text('{"rows": []}', encoding="utf-8")
+    monkeypatch.setattr(system, "REPO_ROOT", tmp_path)
+    assert [item["file"] for item in system.eval_runs()["items"]] == ["2026.json"]
