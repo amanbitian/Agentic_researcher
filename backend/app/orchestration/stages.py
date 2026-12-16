@@ -13,6 +13,7 @@ from typing import Any, Callable
 from app.db.database import dumps, now
 from app.evidence.checks import borrowed_names, numeric_problems
 from app.evidence.meaning import definitions, meaning_problems, versions
+from app.evidence.quality import quality
 from app.inference.contracts import (CONFLICT, EXTRACTOR, FOLLOWUP, PLANNER, PROMPT_VERSION, VERIFIER,
                                      ConflictJudgements, Extraction, FollowUp, Plan, PlanReview, PLAN_REVIEW, TRIAGE, Triage,
                                      Verdicts)
@@ -420,7 +421,7 @@ def _with_terms(svc, passage: dict) -> str:
 def _rate(ctx: Context, question: str, items: list[str]) -> dict[int, int]:
     """The local model's 0-3 judgement of each item against the question, by meaning rather than shared words."""
     user = f"Research question: {question}\n\n" + "\n\n".join(
-        untrusted(f"S{i + 1}", text[:600]) for i, text in enumerate(items))
+        untrusted(f"S{i + 1}", text[:400]) for i, text in enumerate(items))
     try:
         result, _ = ctx.svc.gateway.complete(ctx.envelope("triage", "fast", 800), TRIAGE, user, Triage)
     except InferenceError as exc:
@@ -492,11 +493,14 @@ def extract(ctx: Context) -> dict:
             size = 0
         batches[-1].append(passage)
         size += cost
+    enough = wanted * (2 if not ctx.task["round"] else 1)  # later rounds only fill gaps
     added, rejected, processed = 0, 0, []
     model = ctx.svc.gateway.aliases(override=ctx.request.role_aliases)["fast"]["alias"]
     for batch in batches:
         if ctx.cancelled():
             raise Cancelled()
+        if added >= enough:
+            break
         labels = {f"P{i + 1}": p for i, p in enumerate(batch)}
         user = f"Research question: {objective['question']}\n\n" + "\n\n".join(
             untrusted(label, _with_terms(ctx.svc, p), " - ".join(filter(None, [p.get("title"), p.get("section")])))
@@ -531,7 +535,7 @@ def extract(ctx: Context) -> dict:
     return {"passages": processed, "claims": added, "rejected_quotes": rejected, "mode": found["mode"]}
 
 
-def _context_window(text: str, evidence: dict, radius: int = 800) -> str:
+def _context_window(text: str, evidence: dict, radius: int = 550) -> str:
     """The surrounding sentences, with the section heading they sit under."""
     start, end = max(0, evidence["start"] - radius), min(len(text), evidence["end"] + radius)
     before = max(text.rfind(". ", max(0, start - 300), start), text.rfind("\n", max(0, start - 300), start))
@@ -552,23 +556,26 @@ def _verdicts(ctx: Context, tier: str, header: str, flat: list) -> dict[int, tup
         if ctx.cancelled():
             raise Cancelled()
         batch, size = [], 0
-        while index < len(flat) and len(batch) < 6:
+        while index < len(flat) and len(batch) < 8:
             claim, evidence, window, terms_line, *_ = flat[index]
-            cost = estimate_tokens(window + claim["proposition"] + terms_line) + 60
+            repeated = any(flat[i][2] == window for i in batch)
+            cost = estimate_tokens(claim["proposition"] + terms_line + ("" if repeated else window)) + 60
             if batch and size + cost > capacity:
                 break
             batch.append(index)
             size += cost
             index += 1
         blocks = []
+        shown: dict[str, int] = {}
         for n, i in enumerate(batch, start=1):
             claim, evidence, window, terms_line, *_ = flat[i]
+            context = f"context: same as for K{shown[window]}" if window in shown else f"context: {window}"
+            shown.setdefault(window, n)
             blocks.append(f"Claim K{n}: {claim['proposition']} (qualifiers: {claim['qualifiers'] or 'none'})\n"
-                          + untrusted(f"K{n}", "\n".join(filter(None, [f"quote: {evidence['quote']}",
-                                                                       f"context: {window}", terms_line])),
-                                      evidence["title"]))
+                          + untrusted(f"K{n}", "\n".join(filter(None, [f"quote: {evidence['quote']}", context,
+                                                                       terms_line])), evidence["title"]))
         try:
-            result, meta = ctx.svc.gateway.complete(ctx.envelope("verify", tier, 1800), VERIFIER,
+            result, meta = ctx.svc.gateway.complete(ctx.envelope("verify", tier, 2200), VERIFIER,
                                                     header + "\n\n".join(blocks), Verdicts)
         except InferenceError as exc:
             if exc.kind in ("invalid_output", "context_overflow"):
@@ -601,10 +608,11 @@ def verify(ctx: Context) -> dict:
     pending: dict[str, list] = {"fast": [], "reasoning": []}
     for claim in claims:
         tier = "reasoning" if claim["importance"] == 3 else "fast"
-        # Figures and critical claims need two different models to agree.
-        second = two_models and (claim["importance"] == 3 or claim["claim_type"] == "measurement")
         rejected = ledger.rejected_by_reviewer(claim["proposition"])
         for evidence in ledger.evidence_for(claim["id"]):
+            # Two models must agree on figures, and on critical claims that rest on a less reliable source.
+            second = two_models and (claim["claim_type"] == "measurement" or (claim["importance"] == 3 and quality(
+                evidence["source_type"], evidence["url"] or "", access_level=evidence["access_level"])[0] < 0.7))
             if evidence["text_hash"] not in documents:
                 text = svc.artifacts.text(evidence["text_hash"])
                 documents[evidence["text_hash"]] = (text, definitions(text))
@@ -642,6 +650,7 @@ def verify(ctx: Context) -> dict:
     for tier, flat in pending.items():
         if not flat:
             continue
+        flat.sort(key=lambda item: (item[1]["source_version_id"], item[1]["start"]))
         first = _verdicts(ctx, tier, header, flat)
         other = "fast" if tier == "reasoning" else "reasoning"
         doubtful = [i for i, (verdict, _) in first.items() if flat[i][6] and verdict.verdict == "supports"]
@@ -663,9 +672,10 @@ def verify(ctx: Context) -> dict:
                                              result=result, rationale=reason, limitations=note)
             ctx.db.run("UPDATE evidence SET relation=?,entailment_raw=?,verification_id=? WHERE id=?",
                        (result, (nli or {}).get("support"), vid, evidence["id"]))
-            if verdict.answers is not None:
-                answers = sorted({n for n in verdict.answers if 0 <= n <= len(requirements)})
-                ctx.db.run("UPDATE claims SET answers=? WHERE id=?", (dumps(answers), claim["id"]))
+            met = sorted({n for n in verdict.answers if 0 < n <= len(requirements)})
+            # [] means off the question; [0] means on it but meeting no listed requirement.
+            ctx.db.run("UPDATE claims SET answers=? WHERE id=?",
+                       (dumps(met or [0]) if verdict.relevant else "[]", claim["id"]))
 
     counts: dict[str, int] = {}
     for claim in claims:

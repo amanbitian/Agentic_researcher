@@ -66,7 +66,7 @@ def ranked_findings(svc, run_id: str, limit: int) -> list[dict]:
         if not evidence:
             continue
         trust = max(quality(e["source_type"], e["url"] or "", access_level=e["access_level"])[0] for e in evidence)
-        answered = len(json.loads(claim["answers"] or "[]"))
+        answered = len([n for n in json.loads(claim["answers"] or "[]") if n])
         score = (importance.get(claim["objective_id"], 1) + 1.5 * min(answered, 2)
                  + len(svc.ledger.independent_families([claim["id"]])) + 2 * trust)
         scored.append((-score, claim["id"], claim))

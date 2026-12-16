@@ -147,3 +147,23 @@ def test_the_plan_is_audited_and_requirements_are_stored(svc, start, drive):
     events = [r["type"] for r in svc.db.all("SELECT type FROM events WHERE run_id=?", (run["id"],))]
     assert "plan_audited" in events
     assert svc.db.scalar("SELECT COUNT(*) FROM objectives WHERE run_id=? AND requirements IS NOT NULL", (run["id"],))
+
+
+def test_a_relevant_claim_that_meets_no_requirement_is_still_used(svc, start, drive, hooks):
+    from app import fixtures
+
+    def none_met(request):
+        if request.headers.get("x-dgpu-task-label") != "verify":
+            return None
+        user = json.loads(request.content)["messages"][1]["content"]
+        verdicts = [{**v, "answers": [], "relevant": True} for v in fixtures.fake_model("verify", user)["verdicts"]]
+        return fixtures.completion(json.dumps({"verdicts": verdicts}), user)
+
+    hooks.intercept = none_met
+    run = start()
+    drive()
+    answers = {r["answers"] for r in svc.db.all("SELECT answers FROM claims WHERE run_id=? AND status='supported'", (run["id"],))}
+    assert answers == {"[0]"}
+    from app.synthesis import writer
+
+    assert writer.ranked_findings(svc, run["id"], 10)

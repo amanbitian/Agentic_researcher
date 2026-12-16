@@ -1,8 +1,8 @@
 {
- "created_at": "2026-12-16T17:46:56+00:00",
+ "created_at": "2026-12-16T18:21:23+00:00",
  "dataset": "adversarial-v1",
  "provenance": "Synthetic. Every name, number and document is invented. Cases and labels were written by the AI development agent and have NOT been reviewed by a human; fill in reviewed_by after checking them. Use as a regression signal, not as a measure of research quality.",
- "prompt_version": "p10",
+ "prompt_version": "p11",
  "rows": {
   "rules only": {
    "judged": 24,
@@ -32,7 +32,7 @@
     "a12"
    ],
    "wrongly_refused": [],
-   "seconds": 28.6,
+   "seconds": 21.0,
    "errors": []
   },
   "rules + ar-fast": {
@@ -47,43 +47,37 @@
    "judged": 24,
    "of": 24,
    "twisted_claims_refused": "16/16",
-   "faithful_claims_accepted": "7/8",
+   "faithful_claims_accepted": "8/8",
    "wrongly_accepted": [],
-   "wrongly_refused": [
-    "a13"
-   ],
-   "seconds": 35.8,
+   "wrongly_refused": [],
+   "seconds": 19.7,
    "errors": []
   },
   "rules + ar-reasoning-q4": {
    "judged": 24,
    "of": 24,
    "twisted_claims_refused": "16/16",
-   "faithful_claims_accepted": "7/8",
+   "faithful_claims_accepted": "8/8",
    "wrongly_accepted": [],
-   "wrongly_refused": [
-    "a13"
-   ]
+   "wrongly_refused": []
   },
   "rules + both models must agree": {
    "judged": 24,
    "of": 24,
    "twisted_claims_refused": "16/16",
-   "faithful_claims_accepted": "7/8",
+   "faithful_claims_accepted": "8/8",
    "wrongly_accepted": [],
-   "wrongly_refused": [
-    "a13"
-   ]
+   "wrongly_refused": []
   }
  },
  "models": {
   "fast": {
    "alias": "ar-fast",
-   "model": null
+   "model": "ar-fast"
   },
   "reasoning": {
    "alias": "ar-reasoning-q4",
-   "model": null
+   "model": "ar-reasoning-q4"
   }
  }
 }

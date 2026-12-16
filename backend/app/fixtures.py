@@ -106,7 +106,7 @@ def fake_model(role: str, user: str) -> dict:
             overlap = len(set(terms(claim)) & set(terms(quote))) / max(1, len(set(terms(claim))))
             out.append({"claim": label, "verdict": "supports" if overlap > 0.7 else "neutral",
                         "reason": "fixture overlap rule",
-                        "answers": list(range(1, len(re.findall(r"(?m)^Requirement \d+:", user)) + 1)) or [0]})
+                        "answers": list(range(1, len(re.findall(r"(?m)^Requirement \d+:", user)) + 1))})
         return {"verdicts": out}
     if role == "conflict":
         out = []

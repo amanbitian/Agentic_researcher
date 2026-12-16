@@ -43,7 +43,7 @@ def model_accepts(svc, tier: str, cases: list[dict]) -> tuple[dict[str, bool], l
             f"Claim K{i + 1}: {c['claim']}\n" + untrusted(f"K{i + 1}", f"quote: {c['quote']}\ncontext: {c.get('context', c['quote'])}")
             for i, c in enumerate(batch))
         try:
-            result, _ = svc.gateway.complete(Envelope(role="verify", tier=tier, max_output_tokens=1800),
+            result, _ = svc.gateway.complete(Envelope(role="verify", tier=tier, max_output_tokens=2200),
                                              VERIFIER, user, Verdicts, escalate=False)
         except Exception as exc:  # reported, never scored as a pass
             errors.append(f"{type(exc).__name__}: {exc}"[:200])

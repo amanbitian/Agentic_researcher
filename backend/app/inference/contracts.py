@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
-PROMPT_VERSION = "p10"
+PROMPT_VERSION = "p11"
 Intent = Literal["overview", "synonym", "exact", "primary", "documentation", "constraint", "alternative", "counter"]
 
 
@@ -46,7 +46,8 @@ class Verdict(BaseModel):
     claim: str = Field(pattern=r"^K[0-9]{1,2}$")  # the id, never the claim text
     verdict: Literal["supports", "partial", "contradicts", "neutral"]
     reason: str = Field("", max_length=300)
-    answers: list[int] | None = Field(None, max_length=6)  # requirement numbers; [] = not about the question
+    answers: list[int] = Field(default_factory=list, max_length=6)  # requirement numbers it helps to evidence
+    relevant: bool = True  # False only when it is about a different subject than the research question
 
 
 class Verdicts(BaseModel):
@@ -132,8 +133,9 @@ A claim that names one model or variant when the source is about another is 'neu
 figures match: related models (a 'Wing', 'AIO', 'Pro' or 'V3' version) are different products.
 Check that the subject, the measured quantity, the value, its unit and the direction of change all match, and
 that a figure has not been moved from one thing, group or condition to another.
-'answers' lists the numbers of the listed requirements that the claim helps to evidence; give [] if the claim
-is not about the research question at all.
+'answers' lists the numbers of the listed requirements that the claim helps to evidence; often none.
+'relevant' is false only if the claim is about a different subject from the research question. A claim that
+concerns the question but meets no listed requirement is still relevant.
 'claim' is the claim's id only, such as K1, never its text. Give a one-sentence reason."""
 
 CONFLICT = """For each pair of claims decide: 'conflict' (they cannot both be true under the same conditions),
