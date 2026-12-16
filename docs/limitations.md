@@ -64,3 +64,10 @@
 - A research run now makes about three times as many model calls as before (result rating, plan review, second
   opinions, sentence checks). One standard run took about 16 minutes and used 410k of 600k input tokens.
 - Status of each reported research-quality defect: `quality-fixes.md`.
+- Web search depends on the engines SearXNG has enabled (DuckDuckGo and Google in this setup). Several runs in a
+  few hours got both refusing for an hour or more, and arXiv and OpenAlex reached their daily limits (200 and 90).
+  Such a run still publishes, lists the failed searches, and has much weaker evidence.
+- Findings can concern a different model or version from the one you use; the report names it but does not
+  filter it out.
+- A disagreement found by rules alone needs similar wording, so two contradicting statements phrased very
+  differently are listed only if a model judged them in conflict.

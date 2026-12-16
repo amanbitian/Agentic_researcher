@@ -109,3 +109,14 @@ Tests are in `backend/tests/`, mostly `test_quality.py`, `test_discovery.py`, `t
 | 63 | Partly | 24 adversarial cases; written by the AI agent, **not reviewed by a person** |
 | 64 | Fixed | Lexical, dense, fused, reranked, NLI and model-verified configurations are measured; the test corpus is too easy to separate the retrieval ones |
 | 65 | Partly | A claim you reject is refused later, a source you rate 1 or 2 ranks lower, reviews export as test cases; nothing is calibrated automatically |
+
+## Found by rerunning the same question
+
+| Defect seen in a report | Change | Checked how |
+|---|---|---|
+| The question's own allegation was never searched, so reports of it were missed | The question is always the first query and its best results are read first; the planner must name competing explanations | Unit tests; **not yet seen working in a live run**: the search engines were refusing |
+| Key findings came mostly from one support page, repeated each other | The local model rates findings against the question; near-repeats and more than two per source are left out | Unit tests; live run gave 5 findings from 4 sources |
+| "These reports" with the sentence that introduced them removed | A sentence after a removed one is replaced by the claim it came from, or dropped | Unit tests; the live runs since removed no sentence |
+| Unrelated facts listed as disagreements | Both must be about the same thing and differ in a figure or a negation; version numbers are not figures | Unit tests and the stored claims of two runs (none listed) |
+| A search every engine refused was recorded as finding nothing | It is a failed search and the report says so | Unit test and a live run |
+| That empty answer was saved and reused by later runs | Empty answers are not saved | Unit test |

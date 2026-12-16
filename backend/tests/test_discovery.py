@@ -1,4 +1,6 @@
 """Regression tests for search, fetching and document handling."""
+import json
+
 import httpx
 import pytest
 from conftest import make_settings, run_row
@@ -117,3 +119,23 @@ def test_an_empty_search_answer_is_not_saved(svc):
     assert _provider_search(ctx, adapter, "claude project")[1]["count"] == 0
     assert _provider_search(ctx, adapter, "claude project")[1] == {"status": "ok", "count": 1}
     assert _provider_search(ctx, adapter, "claude project")[1]["status"] == "cached"
+
+
+def test_what_the_question_finds_is_read_first(svc, start):
+    from app.db.database import now
+    from app.orchestration import coordinator
+
+    run = run_row(svc, start()["id"])
+    found = (("primary", "https://example.org/paper", 3), ("question", "https://example.org/report", 2))
+    coordinator.add_queries(svc, run, [{"text": f"claude project {i}", "intent": i} for i, _, _ in found], 0, 5)
+    for intent, url, rating in found:
+        query = svc.db.one("SELECT id FROM queries WHERE run_id=? AND intent=?", (run["id"], intent))
+        svc.db.insert("search_results", {
+            "query_id": query["id"], "run_id": run["id"], "provider": "searxng", "rank": 1, "url": url,
+            "title": "claude project", "snippet": "claude project", "record": "{}", "observed_at": now(),
+            "candidate_key": url, "relevance": rating})
+    coordinator._start_fetch(svc, run, coordinator.run_limits(run))
+    tasks = svc.db.all("SELECT payload FROM tasks WHERE run_id=? AND kind='fetch' ORDER BY priority", (run["id"],))
+    # Read first even though the other result is rated higher.
+    assert [json.loads(t["payload"])["candidate_key"] for t in tasks] == [
+        "https://example.org/report", "https://example.org/paper"]
