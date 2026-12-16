@@ -69,8 +69,11 @@ def ranked_findings(svc, run_id: str, limit: int) -> list[dict]:
         answered = len([n for n in json.loads(claim["answers"] or "[]") if n])
         score = (importance.get(claim["objective_id"], 1) + 1.5 * min(answered, 2)
                  + len(svc.ledger.independent_families([claim["id"]])) + 2 * trust)
-        scored.append((-score, claim["id"], claim))
-    return [claim for _, _, claim in sorted(scored)[:limit]]
+        scored.append((-score, claim["id"], claim, answered))
+    # A finding is something the question asked for; merely related statements are used only if nothing else is.
+    if any(answered for *_, answered in scored):
+        scored = [item for item in scored if item[3]]
+    return [claim for _, _, claim, _ in sorted(scored, key=lambda item: item[:2])[:limit]]
 
 
 def section_packet(svc, run_id: str, objective: dict) -> list[dict[str, Any]]:
@@ -239,7 +242,9 @@ def write_section(svc, run_id: str, objective: dict, budget_limits: dict, *, can
         quotes = "\n".join(
             f"- [{e['relation']}; {e['source_type']}; {e['published_at'] or 'undated'}; {e['access_level']}] {e['quote']}"
             for e in claim["evidence"][:3])
-        blocks.append(f"{label} (status: {claim['status']}; qualifiers: {claim['qualifiers'] or 'none'})\n"
+        nature = {"opinion": "; someone's opinion or allegation, so say whose", "hypothesis": "; an untested idea, "
+                  "so present it as one"}.get(claim.get("claim_type") or "", "")
+        blocks.append(f"{label} (status: {claim['status']}; qualifiers: {claim['qualifiers'] or 'none'}{nature})\n"
                       + untrusted(label, f"claim: {claim['proposition']}\n{quotes}"))
     # Drop lowest-ranked claims until the packet fits the writer's context.
     capacity = svc.gateway.capacity("reasoning", 2500, override=role_aliases) - 800

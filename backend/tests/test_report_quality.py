@@ -1,7 +1,10 @@
 """Regression tests for what a published report is allowed to say."""
 import json
 
+from conftest import run_row
+
 from app import fixtures
+from app.orchestration import coordinator
 from app.synthesis import exports, report, writer
 
 
@@ -77,3 +80,24 @@ def test_the_evaluation_screen_is_only_given_evaluation_reports(tmp_path, monkey
     (folder / "z-benchmark.json").write_text('{"rows": []}', encoding="utf-8")
     monkeypatch.setattr(system, "REPO_ROOT", tmp_path)
     assert [item["file"] for item in system.eval_runs()["items"]] == ["2026.json"]
+
+
+def test_findings_are_things_the_question_asked_for(svc, start, drive):
+    run = start()
+    drive()
+    ids = [c["id"] for c in svc.db.all("SELECT id FROM claims WHERE run_id=? AND status='supported'", (run["id"],))]
+    svc.db.run("UPDATE claims SET answers='[0]' WHERE run_id=?", (run["id"],))
+    svc.db.run("UPDATE claims SET answers='[1]' WHERE id=?", (ids[0],))
+    assert [c["id"] for c in writer.ranked_findings(svc, run["id"], 10)] == [ids[0]]
+
+
+def test_the_writer_is_told_which_claims_are_opinions(svc, start, drive, hooks):
+    run = start()
+    drive()
+    objective = svc.db.one("SELECT * FROM objectives WHERE run_id=? ORDER BY ord LIMIT 1", (run["id"],))
+    svc.db.run("UPDATE claims SET claim_type='opinion' WHERE run_id=?", (run["id"],))
+    svc.db.run("DELETE FROM section_drafts WHERE run_id=?", (run["id"],))
+    hooks.requests.clear()
+    writer.write_section(svc, run["id"], {**objective, "id": objective["id"]},
+                         coordinator.run_limits(run_row(svc, run["id"])), cancelled=lambda: False)
+    assert any(b"so say whose" in r.content for r in hooks.requests)

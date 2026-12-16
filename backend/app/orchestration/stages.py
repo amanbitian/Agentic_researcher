@@ -556,7 +556,7 @@ def _verdicts(ctx: Context, tier: str, header: str, flat: list) -> dict[int, tup
         if ctx.cancelled():
             raise Cancelled()
         batch, size = [], 0
-        while index < len(flat) and len(batch) < 8:
+        while index < len(flat) and len(batch) < 6:
             claim, evidence, window, terms_line, *_ = flat[index]
             repeated = any(flat[i][2] == window for i in batch)
             cost = estimate_tokens(claim["proposition"] + terms_line + ("" if repeated else window)) + 60

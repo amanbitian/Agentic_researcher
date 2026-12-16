@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
-PROMPT_VERSION = "p11"
+PROMPT_VERSION = "p12"
 Intent = Literal["overview", "synonym", "exact", "primary", "documentation", "constraint", "alternative", "counter"]
 
 
@@ -116,7 +116,9 @@ passages. Each claim states exactly one proposition. 'passage' is the evidence i
 character for character from that passage and be sufficient on its own to support the claim. Keep numbers,
 units, dates, conditions and hedges. Do not infer beyond the quote. Use claim_type 'opinion' for what a person
 or organisation says, alleges or believes, and name who says it in the claim; 'hypothesis' for an untested idea.
-Never expand an abbreviation unless the passage or its 'Terms' line gives the expansion. 'passage' is the id only, such as P1.
+Never expand an abbreviation unless the passage or its 'Terms' line gives the expansion.
+Each claim must make sense read alone: name the study, product or system instead of writing 'the model',
+'the failure' or 'this approach'. 'passage' is the id only, such as P1.
 A passage about a different product, field or problem is not relevant even if it shares words with the
 question; many passages yield nothing. Return an empty list if nothing is relevant.
 Each claim must make sense on its own: name the exact product, model or version it applies to, taking it only
