@@ -23,9 +23,9 @@ def plain_doi(value: str) -> str:
 def guarded(fn):
     """A changed or hostile response shape becomes a ProviderError, not a crash."""
 
-    def wrapper(self: Adapter, query: str, limit: int) -> list[Record]:
+    def wrapper(self: Adapter, query: str, limit: int, **kwargs) -> list[Record]:
         try:
-            return fn(self, query, limit)
+            return fn(self, query, limit, **kwargs)
         except ProviderError:
             raise
         except Exception as exc:
@@ -36,12 +36,13 @@ def guarded(fn):
 
 class SearXNG(Adapter):
     name, billing, purpose = "searxng", "self_hosted", "General web discovery (your own instance)"
+    paged = True
 
     @guarded
-    def search(self, query: str, limit: int) -> list[Record]:
+    def search(self, query: str, limit: int, *, page: int = 1) -> list[Record]:
         data = self.request("GET", self.config.base_url.rstrip("/") + "/search",
-                            params={"q": query, "format": "json"}).json()
-        return [Record(self.name, query, i + 1, url=r.get("url", ""), title=clean(r.get("title")),
+                            params={"q": query, "format": "json", **({"pageno": page} if page > 1 else {})}).json()
+        return [Record(self.name, query, (page - 1) * limit + i + 1, url=r.get("url", ""), title=clean(r.get("title")),
                        snippet=clean(r.get("content")), published=clean(r.get("publishedDate"), 40))
                 for i, r in enumerate(data["results"][:limit])]
 
@@ -72,12 +73,14 @@ class Arxiv(Adapter):
 
 class OpenAlex(Adapter):
     name, purpose, host_suffixes = "openalex", "Works and citations", ("openalex.org",)
+    paged = True
 
     @guarded
-    def search(self, query: str, limit: int) -> list[Record]:
+    def search(self, query: str, limit: int, *, page: int = 1) -> list[Record]:
         headers = {"Authorization": f"Bearer {self.key}"} if self.key else {}
         data = self.request("GET", self.config.base_url + "/works", headers=headers,
-                            params={"search": query, "per_page": min(limit, 50)}).json()
+                            params={"search": query, "per_page": min(limit, 50),
+                                    **({"page": page} if page > 1 else {})}).json()
         out = []
         for i, work in enumerate(data["results"]):
             index = work.get("abstract_inverted_index") or {}
@@ -107,6 +110,8 @@ class Crossref(Adapter):
         return Record(self.name, query, rank, url=item.get("URL", ""), doi=plain_doi(item.get("DOI", "")),
                       title=clean((item.get("title") or [""])[0]), abstract=clean(item.get("abstract"), 6000),
                       published="-".join(f"{p:02d}" for p in date if p), source_type="paper", retraction=retraction,
+                      newer_doi=plain_doi(next((r.get("id", "") for r in (item.get("relation") or {}).get(
+                          "is-preprint-of", []) if r.get("id-type") == "doi"), "")),
                       authors=[clean(f"{a.get('given', '')} {a.get('family', '')}", 100)
                                for a in item.get("author", [])][:20])
 

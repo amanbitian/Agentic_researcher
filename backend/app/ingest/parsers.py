@@ -29,6 +29,7 @@ class Parsed:
     sections: list[list] = field(default_factory=list)  # [start, heading]
     warnings: list[str] = field(default_factory=list)
     license: str = ""
+    links: list[list[str]] = field(default_factory=list)  # [href, anchor text], HTML only
 
 
 def normalize(text: str) -> str:
@@ -53,8 +54,15 @@ def parse_html(body: bytes) -> Parsed:
     if not raw:
         raise ParseError("No readable text in the HTML (possibly script-rendered)")
     text = normalize(raw)
-    return Parsed(title=(meta.title or "") if meta else "", text=text, published=(meta.date or "") if meta else "",
+    from app.ingest.discovery import extract_links
+
+    return Parsed(links=extract_links(body), title=(meta.title or "") if meta else "", text=text,
+                  published=(meta.date or "") if meta else "",
                   sections=_sections(text), license=(getattr(meta, "license", "") or "") if meta else "")
+
+
+def _broken_table(text: str) -> bool:
+    return sum(1 for line in text.splitlines() if re.fullmatch(r"[-+]?[\d.,]+\s?%?", line.strip())) >= 6
 
 
 def parse_pdf(body: bytes, max_pages: int) -> Parsed:
@@ -78,6 +86,8 @@ def parse_pdf(body: bytes, max_pages: int) -> Parsed:
     for number, page in enumerate(reader.pages[:max_pages], start=1):
         try:
             content = normalize(page.extract_text() or "")
+            if _broken_table(content):  # cells landed on separate lines; keep rows together instead
+                content = normalize(page.extract_text(extraction_mode="layout") or "") or content
         except Exception:
             content = ""
             out.warnings.append(f"Page {number} could not be extracted")

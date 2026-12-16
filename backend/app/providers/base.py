@@ -44,6 +44,7 @@ class Record:
     pdf_url: str = ""
     retraction: str = ""
     license: str = ""
+    newer_doi: str = ""  # a later published version of this work
     observed_at: str = field(default_factory=now)
 
     def as_dict(self) -> dict[str, Any]:
@@ -57,6 +58,7 @@ class Adapter:
     host_suffixes: tuple[str, ...] = ()  # where the configured credential may be sent
     intents: tuple[str, ...] = ()  # empty = all query intents
     purpose = ""
+    paged = False  # search() accepts page=
 
     def __init__(self, config: ProviderSettings, hub: "ProviderHub"):
         self.config = config

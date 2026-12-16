@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from typing import Any
 
 from app.db.database import Database, dumps, new_id, now
 from app.ingest.artifacts import ArtifactStore
 from app.ingest.chunker import CHUNKER_VERSION, chunk_text, estimate_tokens
+from app.ingest.discovery import primary_links
 from app.ingest.parsers import PARSER_VERSION, Parsed
 from app.security.urlguard import canonical_url
 
@@ -68,6 +70,9 @@ def save_document(db: Database, artifacts: ArtifactStore, *, parsed: Parsed, raw
     title = (title or parsed.title or url or path)[:500]
     fingerprint = simhash(parsed.text)
     chunks = chunk_text(parsed.text, parsed.pages, parsed.sections, target_tokens=chunk_tokens, overlap=overlap)
+    metadata = dict(metadata or {})
+    if parsed.links and (url or final_url):
+        metadata["links"] = [canonical_url(u) for u, _, _ in primary_links(parsed.links, final_url or url)][:60]
     with db.tx() as conn:
         source = db.one("SELECT * FROM sources WHERE namespace=? AND canonical_key=?", (namespace, key))
         if source is None:
@@ -91,11 +96,17 @@ def save_document(db: Database, artifacts: ArtifactStore, *, parsed: Parsed, raw
             db.insert("sources", {"id": source_id, "namespace": namespace, "canonical_key": key, "url": url or None,
                                   "doi": doi or None, "arxiv_id": arxiv_id or None, "title": title,
                                   "source_type": source_type, "family_id": family or source_id,
-                                  "simhash": fingerprint, "metadata": dumps(metadata or {}), "created_at": now()})
+                                  "simhash": fingerprint, "metadata": dumps(metadata), "created_at": now()})
         else:
             source_id = source["id"]
+            # Metadata moves on even when the text does not.
+            merged = {**json.loads(source["metadata"] or "{}"), **{k: v for k, v in metadata.items() if v}}
+            db.run("UPDATE sources SET metadata=?,doi=COALESCE(doi,?) WHERE id=?", (dumps(merged), doi or None, source_id))
         existing = db.one("SELECT id FROM source_versions WHERE source_id=? AND text_hash=?", (source_id, text_hash))
         if existing:
+            db.run("UPDATE source_versions SET retraction_status=COALESCE(?,retraction_status),fetched_at=?,"
+                   "published_at=COALESCE(published_at,?) WHERE id=?",
+                   (retraction or None, now(), published or parsed.published or None, existing["id"]))
             return {"source_id": source_id, "source_version_id": existing["id"], "new": False}
         version = 1 + (db.scalar("SELECT MAX(version) FROM source_versions WHERE source_id=?", (source_id,)) or 0)
         version_id = new_id("sv")

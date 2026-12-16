@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -17,13 +18,15 @@ from app.inference.contracts import (CONFLICT, EXTRACTOR, FOLLOWUP, PLANNER, PRO
 from app.inference.gateway import Envelope, InferenceError, untrusted
 from app.ingest.chunker import estimate_tokens
 from app.ingest.fetcher import Cancelled, FetchError
+from app.ingest.discovery import access_level, primary_links, title_mismatch
 from app.ingest.parsers import ParseError, Parsed, normalize, parse_isolated
-from app.ingest.store import canonical_key, save_document
+from app.ingest.store import ARXIV_RE, canonical_key, save_document
 from app.observability.events import cache_get, cache_put, emit
 from app.orchestration.budgets import Budget, BudgetExhausted
 from app.orchestration.intent import drift_problems, personal_subject
 from app.orchestration.runs import RunRequest, current_plan, save_plan
 from app.providers.base import ProviderError, Record
+from app.providers.routing import route
 from app.retrieval.service import terms
 from app.security.urlguard import canonical_url
 from app.synthesis import report, writer
@@ -104,15 +107,24 @@ def _audit_plan(ctx: Context, user: str, plan: Plan, limit: int) -> Plan:
     return revised if better else plan
 
 
-def _provider_search(ctx: Context, adapter, query: str) -> tuple[str, dict, list[Record]]:
-    key = "search:" + hashlib.sha256(dumps([adapter.name, adapter.config.base_url, " ".join(terms(query))]).encode()).hexdigest()
+def _provider_search(ctx: Context, adapter, query: str, *, limit: int = 8, page: int = 1) -> tuple[str, dict, list[Record]]:
+    key = "search:" + hashlib.sha256(dumps([adapter.name, adapter.config.base_url, " ".join(terms(query)),
+                                            limit, page]).encode()).hexdigest()
     cached = cache_get(ctx.db, key, "search")
     if cached is not None:
         return adapter.name, {"status": "cached", "count": len(cached)}, [Record(**r) for r in cached]
-    try:
-        records = adapter.search(query, 8)
-    except ProviderError as exc:
-        return adapter.name, {"status": exc.kind, "error": str(exc)[:200], "reset_at": exc.reset_at or None}, []
+    for attempt in (1, 2):
+        try:
+            records = adapter.search(query, limit, **({"page": page} if page > 1 else {}))
+            break
+        except ProviderError as exc:
+            # One retry, and only for a failure that a short wait can cure.
+            wait = exc.retry_after or 1.0
+            if attempt == 1 and exc.retryable and exc.kind != "circuit" and wait <= 5 and not ctx.cancelled():
+                time.sleep(wait)
+                continue
+            return adapter.name, {"status": exc.kind, "error": str(exc)[:200], "attempts": attempt,
+                                  "reset_at": exc.reset_at or None}, []
     cache_put(ctx.db, key, "search", "public", [r.as_dict() for r in records], SEARCH_TTL)
     return adapter.name, {"status": "ok", "count": len(records)}, records
 
@@ -126,18 +138,31 @@ def eligible_adapters(svc, intent: str) -> list:
 
 def search(ctx: Context) -> dict:
     query = ctx.db.one("SELECT * FROM queries WHERE id=?", (ctx.task["payload"]["query_id"],))
-    if query is None or query["status"] == "done":
+    if query is None or query["status"] in ("done", "partial"):
         return {"skipped": True}
     adapters = eligible_adapters(ctx.svc, query["intent"])
     if not ctx.db.one("SELECT 1 FROM budget_reservations WHERE run_id=? AND resource='queries' AND ref=?",
                       (ctx.run["id"], query["id"])):
         ctx.budget().reserve("queries", 1, query["id"])
+    routed = route(adapters, query["text"], query["intent"])
+    limit = 10 if not ctx.task["round"] else 16  # gap-filling rounds look deeper
+    ok = ("ok", "cached")
     with ThreadPoolExecutor(max_workers=6) as pool:
-        outcomes = list(pool.map(lambda a: _provider_search(ctx, a, query["text"]), adapters))
+        outcomes = list(pool.map(lambda a: _provider_search(ctx, a, query["text"], limit=limit), routed))
+        if not any(info["status"] in ok for _, info, _ in outcomes):
+            spare = [a for a in adapters if a not in routed]  # fall back to the other free providers
+            outcomes += list(pool.map(lambda a: _provider_search(ctx, a, query["text"], limit=limit), spare))
+        found = {canonical_key(r.url, r.doi, r.arxiv_id) for _, _, records in outcomes for r in records}
+        if len(found) < 5:  # thin results: ask for the next page where a provider has one
+            paged = [a for a in routed if a.paged and any(n == a.name and i["status"] in ok and i["count"]
+                                                          for n, i, _ in outcomes)]
+            outcomes += [(f"{name} (page 2)", info, records) for name, info, records in pool.map(
+                lambda a: _provider_search(ctx, a, query["text"], limit=limit, page=2), paged)]
     total = 0
     with ctx.db.tx():
         ctx.db.run("DELETE FROM search_results WHERE query_id=?", (query["id"],))
         for name, _, records in outcomes:
+            name = name.removesuffix(" (page 2)")
             for record in records:
                 if not (record.url or record.doi or record.arxiv_id):
                     continue
@@ -155,11 +180,12 @@ def search(ctx: Context) -> dict:
                     "candidate_key": canonical_key(record.url, record.doi, record.arxiv_id)})
                 total += 1
         status = {name: info for name, info, _ in outcomes}
-        ctx.db.run("UPDATE queries SET status='done',providers=?,result_count=? WHERE id=?",
-                   (dumps(status), total, query["id"]))
-    ctx.event("search_done", query_id=query["id"], results=total,
-              failed=[n for n, i in status.items() if i["status"] not in ("ok", "cached")])
-    return {"results": total, "providers": len(adapters)}
+        failed = [n for n, i in status.items() if i["status"] not in ok]
+        state = "done" if not failed else "failed" if len(failed) == len(status) else "partial"
+        ctx.db.run("UPDATE queries SET status=?,providers=?,result_count=? WHERE id=?",
+                   (state, dumps(status), total, query["id"]))
+    ctx.event("search_done", query_id=query["id"], results=total, failed=failed, status=state)
+    return {"results": total, "providers": len(status), "status": state}
 
 
 def candidate_urls(svc, records: list[dict]) -> list[str]:
@@ -228,6 +254,8 @@ def fetch(ctx: Context) -> dict:
               "metadata": {"authors": best.get("authors", [])[:20], "providers": sorted({r["provider"] for r in records})}}
     landing = next((r["url"] for r in records if r.get("url")), "")
     note = "no retrievable URL"
+    recoverable = False
+    stub = None  # an abstract-level page, kept only if nothing fuller turns up
     for url in candidate_urls(ctx.svc, records)[:3]:
         allowance = int(min(budget.remaining("http_bytes"), settings.fetch.max_bytes))
         if allowance < 10_000:
@@ -235,25 +263,40 @@ def fetch(ctx: Context) -> dict:
         reservation = budget.reserve("http_bytes", allowance, key)
         used = 0
         try:
-            got = ctx.svc.fetcher.fetch(url, max_bytes=allowance, cancelled=ctx.cancelled)
+            try:
+                got = ctx.svc.fetcher.fetch(url, max_bytes=allowance, cancelled=ctx.cancelled)
+            except FetchError as exc:
+                if not exc.retryable or exc.retry_after > 5:
+                    raise
+                time.sleep(exc.retry_after or 1.0)
+                got = ctx.svc.fetcher.fetch(url, max_bytes=allowance, cancelled=ctx.cancelled)
             used = len(got.body)
             parsed = parse_isolated(got.body, got.content_type, settings.fetch.max_pdf_pages,
                                     settings.fetch.parse_timeout_seconds)
         except (FetchError, ParseError) as exc:
             note = str(exc)
+            recoverable = recoverable or getattr(exc, "retryable", False)
             continue
         finally:
             budget.reconcile(reservation, used)
         if len(parsed.text) < 200:
             note = "page had too little readable text"
             continue
-        saved = save_document(ctx.db, ctx.svc.artifacts, parsed=parsed, raw=got.body, mime=got.content_type,
-                              url=landing or url, final_url=got.final_url, access_level="full",
-                              retraction=_retraction(ctx, doi, retraction), **common)
-        link(saved["source_version_id"], saved["source_id"], "retrieved", "")
-        cache_put(ctx.db, cache_key, "fetch", "public", {**saved, "status": "retrieved"}, SEARCH_TTL)
-        ctx.event("source_retrieved", source_id=saved["source_id"], title=(best.get("title") or parsed.title)[:160])
-        return {**saved, "status": "retrieved"}
+        if problem := title_mismatch(best.get("title", ""), parsed.title, parsed.text, common["source_type"]):
+            note = problem
+            continue
+        level = access_level(got.final_url, parsed.text, common["source_type"], got.content_type)
+        if level != "full":
+            if stub is None or len(parsed.text) > len(stub[0].text):
+                stub = (parsed, got, url, level)
+            note = "only an abstract or preview page was available"
+            continue
+        return _store(ctx, parsed, got, landing or url, level, doi, retraction, common, link, records, rows, cache_key)
+
+    if stub:
+        parsed, got, url, level = stub
+        parsed.warnings.append("This page is an abstract or preview, not the whole document")
+        return _store(ctx, parsed, got, landing or url, level, doi, retraction, common, link, records, rows, cache_key)
 
     abstract = next((r["abstract"] for r in records if len(r.get("abstract", "")) >= 200), "")
     if abstract:
@@ -265,10 +308,49 @@ def fetch(ctx: Context) -> dict:
         ctx.event("source_abstract_only", source_id=saved["source_id"], title=best.get("title", "")[:160])
         return {**saved, "status": "abstract_only", "note": note}
 
-    ctx.db.run("UPDATE search_results SET fetch_status='failed',fetch_note=? WHERE run_id=? AND candidate_key=?",
-               (note[:300], ctx.run["id"], key))
+    state = "retry" if recoverable and not ctx.task["payload"].get("retry") else "failed"
+    ctx.db.run("UPDATE search_results SET fetch_status=?,fetch_note=? WHERE run_id=? AND candidate_key=?",
+               (state, note[:300], ctx.run["id"], key))
     ctx.event("source_failed", url=canonical_url(landing)[:200] if landing else key[:200], reason=note[:200])
-    return {"status": "failed", "note": note}
+    return {"status": state, "note": note}
+
+
+def _store(ctx: Context, parsed, got, url: str, level: str, doi: str, retraction: str, common: dict, link,
+           records: list[dict], rows: list[dict], cache_key: str) -> dict:
+    status = "retrieved" if level == "full" else "abstract_only"
+    saved = save_document(ctx.db, ctx.svc.artifacts, parsed=parsed, raw=got.body, mime=got.content_type, url=url,
+                          final_url=got.final_url, access_level=level,
+                          retraction=_retraction(ctx, doi, retraction), **common)
+    link(saved["source_version_id"], saved["source_id"], status, "")
+    cache_put(ctx.db, cache_key, "fetch", "public", {**saved, "status": status}, SEARCH_TTL)
+    title = common["title"] or parsed.title
+    ctx.event("source_retrieved", source_id=saved["source_id"], title=title[:160], access=level)
+    references = primary_links(parsed.links, got.final_url)
+    if newer := next((r["newer_doi"] for r in records if r.get("newer_doi")), ""):
+        references.insert(0, (f"https://doi.org/{newer}", "published version", "doi"))
+    if not any(r["provider"] == "reference" for r in records):  # one level only
+        _add_references(ctx, references, rows[0], title)
+    return {**saved, "status": status}
+
+
+def _add_references(ctx: Context, references: list, parent: dict, title: str) -> None:
+    """The sources a page rests on become candidates themselves."""
+    added = 0
+    for url, anchor, kind in references:
+        key = canonical_key(url)
+        if added >= 3 or ctx.db.one("SELECT 1 FROM search_results WHERE run_id=? AND candidate_key=?",
+                                    (ctx.run["id"], key)):
+            continue
+        match = ARXIV_RE.search(url)
+        record = Record("reference", parent["query_id"], added + 1, url=url,
+                        arxiv_id=match.group(1) if match else "",
+                        source_type="paper" if kind in ("doi", "paper") else "web")
+        ctx.db.insert("search_results", {
+            "query_id": parent["query_id"], "run_id": ctx.run["id"], "provider": "reference", "rank": added + 1,
+            "url": url, "doi": None, "title": anchor or url, "published": None,
+            "snippet": f"{kind} referenced by: {title}"[:1000], "record": dumps(record.as_dict()),
+            "observed_at": record.observed_at, "candidate_key": key})
+        added += 1
 
 
 def run_source_versions(svc, run_id: str, request: RunRequest) -> tuple[list[str], list[str]]:
@@ -301,11 +383,35 @@ def _terms_line(found: dict[str, str], text: str) -> str:
     return "Terms: " + "; ".join(f"{k} = {v}" for k, v in sorted(used.items())) if used else ""
 
 
+def table_header(text: str, start: int) -> str:
+    """The heading rows of the table that position `start` falls inside, if it is below them."""
+    lines = text[:text.find("\n", start) if "\n" in text[start:] else len(text)].split("\n")
+    rows = []
+    for line in reversed(lines):
+        if not line.lstrip().startswith("|"):
+            break
+        rows.append(line)
+    return "\n".join(reversed(rows[-2:])) if len(rows) > 2 else ""
+
+
 def _with_terms(svc, passage: dict) -> str:
-    """A passage that uses an abbreviation often does not define it; the document usually does, earlier."""
+    """A passage read alone loses what the document said earlier: what its abbreviations mean, what its
+    section set up (definitions, conditions), and what its table columns are."""
     row = svc.db.one("SELECT text_hash FROM source_versions WHERE id=?", (passage["source_version_id"],))
-    line = _terms_line(definitions(svc.artifacts.text(row["text_hash"])), passage["text"]) if row else ""
-    return f"{passage['text']}\n{line}" if line else passage["text"]
+    if not row:
+        return passage["text"]
+    text = svc.artifacts.text(row["text_hash"])
+    extra = []
+    if passage.get("section"):
+        first = svc.db.one("SELECT text,ord FROM passages WHERE source_version_id=? AND section=? ORDER BY ord LIMIT 1",
+                           (passage["source_version_id"], passage["section"]))
+        if first and first["text"] != passage["text"]:
+            extra.append(f"Earlier in this section (context only, do not quote): {first['text'][:400]}")
+    if header := table_header(text, passage.get("start") or 0):
+        extra.append(f"Table heading (context only):\n{header}")
+    if line := _terms_line(definitions(text), passage["text"]):
+        extra.append(line)
+    return "\n".join([passage["text"], *extra])
 
 
 def extract(ctx: Context) -> dict:
@@ -379,6 +485,9 @@ def _context_window(text: str, evidence: dict, radius: int = 800) -> str:
     before = max(text.rfind(". ", max(0, start - 300), start), text.rfind("\n", max(0, start - 300), start))
     after = [i for i in (text.find(". ", end, end + 300), text.find("\n", end, end + 300)) if i >= 0]
     window = text[before + 1 if before >= 0 else start:min(after) + 1 if after else end]
+    header = table_header(text, evidence["start"])
+    if header and header not in window:
+        window = f"{header}\n{window}"
     return f"[section: {evidence['section']}] {window}" if evidence.get("section") else window
 
 
@@ -691,13 +800,14 @@ def build_limitations(svc, run_id: str, stop_reason: str, request: RunRequest) -
         out.append(f"{objective['question']} — {objective['status']} ({gaps}).")
     fetched = {r["fetch_status"]: r["n"] for r in db.all(
         "SELECT fetch_status,COUNT(DISTINCT candidate_key) AS n FROM search_results WHERE run_id=? GROUP BY fetch_status", (run_id,))}
-    if fetched.get("failed"):
-        out.append(f"{fetched['failed']} discovered source(s) could not be retrieved and were not used.")
+    if unread := fetched.get("failed", 0) + fetched.get("retry", 0):
+        out.append(f"{unread} discovered source(s) could not be retrieved and were not used.")
     if fetched.get("abstract_only"):
         out.append(f"{fetched['abstract_only']} source(s) were available as abstract only.")
     failed_providers = set()
     for row in db.all("SELECT providers FROM queries WHERE run_id=?", (run_id,)):
         for name, info in json.loads(row["providers"] or "{}").items():
+            name = name.removesuffix(" (page 2)")
             if info["status"] not in ("ok", "cached"):
                 failed_providers.add(f"{name} ({info['status']}{', resets ' + info['reset_at'] if info.get('reset_at') else ''})")
     if failed_providers:

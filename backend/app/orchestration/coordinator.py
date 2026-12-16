@@ -35,7 +35,7 @@ def is_duplicate_query(text: str, existing: list, intent: str = "") -> bool:
 
 
 def add_queries(svc, run: dict, queries: list[dict], round_: int, cap: int) -> int:
-    existing = [(r["text"], r["intent"]) for r in svc.db.all("SELECT text,intent FROM queries WHERE run_id=?", (run["id"],))]
+    existing = [(r["text"], r["intent"]) for r in svc.db.all("SELECT text,intent FROM queries WHERE run_id=? AND status!='failed'", (run["id"],))]
     added = 0
     for query in queries:
         if added >= cap:
@@ -94,13 +94,20 @@ def relevance(subject: set[str], title: str, body: str) -> float:
     return (len(subject & (heading | _words(body))) + len(subject & heading)) / len(subject)
 
 
-def _start_fetch(svc, run: dict, limits: dict) -> int:
+REFERENCE_PRIORITY = 50
+
+
+def _start_fetch(svc, run: dict, limits: dict, *, references_only: bool = False) -> int:
     rows = svc.db.all(
         "SELECT r.candidate_key,q.objective_id,SUM(1.0/(60+r.rank)) AS score,MAX(q.intent='primary') AS prim,"
         "COUNT(DISTINCT r.provider) AS providers FROM search_results r JOIN queries q ON q.id=r.query_id "
-        "WHERE r.run_id=? AND r.fetch_status='discovered' GROUP BY r.candidate_key,q.objective_id", (run["id"],))
-    done = {json.loads(r["payload"]).get("candidate_key") for r in
-            svc.db.all("SELECT payload FROM tasks WHERE run_id=? AND kind='fetch'", (run["id"],))}
+        "WHERE r.run_id=? AND r.fetch_status IN ('discovered','retry') AND (?=0 OR r.provider='reference') "
+        "GROUP BY r.candidate_key,q.objective_id", (run["id"], int(references_only)))
+    tried = Counter(json.loads(r["payload"]).get("candidate_key") for r in
+                    svc.db.all("SELECT payload FROM tasks WHERE run_id=? AND kind='fetch'", (run["id"],)))
+    again = {r["candidate_key"] for r in svc.db.all(
+        "SELECT DISTINCT candidate_key FROM search_results WHERE run_id=? AND fetch_status='retry'", (run["id"],))}
+    done = {key for key, times in tried.items() if times >= (2 if key in again else 1)}
     subject = subject_terms([q["text"] for q in svc.db.all("SELECT text FROM queries WHERE run_id=?", (run["id"],))])
     fit: dict[str, float] = {}
     for found in svc.db.all("SELECT candidate_key,title,snippet,record FROM search_results WHERE run_id=?", (run["id"],)):
@@ -117,6 +124,8 @@ def _start_fetch(svc, run: dict, limits: dict) -> int:
     remaining = int(Budget(svc.db, run["id"], limits).remaining("sources"))
     rounds_left = max(1, int(limits["rounds"]) - run["round"])
     cap = remaining if rounds_left == 1 else max(1, int(remaining * (0.6 if run["round"] == 0 else 0.5)))
+    if references_only:
+        cap = min(3, remaining // 3)  # leave the budget to later searches
     chosen: list[tuple[str, str]] = []
     seen: set[str] = set()
     depth = 0
@@ -127,8 +136,10 @@ def _start_fetch(svc, run: dict, limits: dict) -> int:
                 chosen.append((keys[depth], objective))
         depth += 1
     for order, (key, objective) in enumerate(chosen):
-        queue.enqueue(svc.db, run["id"], "fetch", [key], {"candidate_key": key}, round_=run["round"],
-                      objective_id=objective, priority=40 + min(order, 9))
+        retry = tried[key] > 0
+        queue.enqueue(svc.db, run["id"], "fetch", [key, "retry"] if retry else [key],
+                      {"candidate_key": key, "retry": retry}, round_=run["round"],
+                      objective_id=objective, priority=(REFERENCE_PRIORITY if references_only else 40) + min(order, 9))
     return len(chosen)
 
 
@@ -213,6 +224,10 @@ def advance(svc, run_id: str) -> None:
                     return
                 continue
             if stage == "fetch" and not stopped:
+                followed = svc.db.scalar("SELECT COUNT(*) FROM tasks WHERE run_id=? AND kind='fetch' AND round=? "
+                                         "AND priority>=?", (run_id, run["round"], REFERENCE_PRIORITY))
+                if not followed and _start_fetch(svc, run, limits, references_only=True):
+                    return
                 _set_stage(svc, run, "extract")
                 if _per_objective(svc, run, "extract"):
                     return

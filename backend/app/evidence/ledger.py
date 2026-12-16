@@ -11,6 +11,7 @@ from app.evidence.checks import locate_quote, numeric_problems
 from app.evidence.meaning import same_statement
 from app.evidence.quality import quality
 from app.retrieval.service import terms
+from app.security.urlguard import canonical_url
 
 POLICY_VERSION = "verify-3"
 WEAK_SOURCE = 0.3  # below this, one source alone does not settle a critical claim
@@ -143,13 +144,14 @@ class Ledger:
             return x
 
         links = [set(json.loads(r["metadata"] or "{}").get("links", [])) for r in rows]
+        urls = [canonical_url(r["url"]) if r["url"] else "" for r in rows]
         words = [set(terms(r["quote"])) for r in rows]
         for i, a in enumerate(rows):
             for j, b in enumerate(rows):
                 if i >= j or root(a["family_id"]) == root(b["family_id"]):
                     continue
                 copied = len(words[i]) >= 8 and len(words[i] & words[j]) / len(words[i] | words[j]) >= 0.8
-                cites = bool((b["url"] and b["url"] in links[i]) or (a["url"] and a["url"] in links[j]))
+                cites = bool((urls[j] and urls[j] in links[i]) or (urls[i] and urls[i] in links[j]))
                 if copied or cites:
                     parent[root(b["family_id"])] = root(a["family_id"])
         return {root(x) for x in parent}
