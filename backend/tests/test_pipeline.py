@@ -10,7 +10,7 @@ from app.memory import watchlists
 from app.observability.events import read_events
 from app.orchestration import coordinator, queue, runs
 from app.orchestration.worker import Worker
-from app.synthesis import exports, report
+from app.synthesis import exports, report, writer
 
 
 def latest_report(svc, run_id):
@@ -254,3 +254,18 @@ def test_retry_after_failed_stage(svc, start, drive, hooks):
     runs.retry(svc, run["id"])
     drive()
     assert run_row(svc, run["id"])["status"] == "completed"
+
+
+def test_a_question_with_no_claims_of_its_own_is_answered_from_related_ones(svc, start, drive, hooks):
+    run = start()
+    drive()
+    target = svc.db.one("SELECT * FROM claims WHERE run_id=? AND status='supported' LIMIT 1", (run["id"],))
+    svc.db.run("UPDATE claims SET proposition=proposition || ' zyzzyva' WHERE id=?", (target["id"],))
+    empty = svc.db.one("SELECT * FROM objectives WHERE run_id=? LIMIT 1", (run["id"],))
+    question = {**empty, "id": "obj_without_claims", "question": "What is known about the zyzzyva result?"}
+
+    section = writer.write_section(svc, run["id"], question, coordinator.run_limits(run_row(svc, run["id"])),
+                                   cancelled=lambda: False)
+
+    assert any(target["id"] in p["claim_ids"] for p in section["paragraphs"])
+    assert b"Filed under other questions" in hooks.requests[-1].content

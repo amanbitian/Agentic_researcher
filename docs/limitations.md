@@ -44,6 +44,9 @@
 - Independence detection (DOI/arXiv origin, identical or near-identical text) misses paraphrased syndication.
 - The same proposition under two objectives is stored as two claims; the summary states it once.
 - Cancel and pause are cooperative: a request already in flight finishes.
+- A section is written from its own claims and up to 8 related ones picked by shared words, so it can still miss
+  evidence filed elsewhere. The check against "there is no such evidence" sentences matches English phrasings
+  only, and does not cover a section's list of gaps, which is labelled as being about that section's evidence.
 - One worker process; the rate limiter is per process and in memory.
 - Parsing runs in a child process, not an OS sandbox.
 - The UI needs a JavaScript build (`frontend/dist`); the API works without it.

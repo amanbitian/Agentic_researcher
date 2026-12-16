@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
-PROMPT_VERSION = "p8"
+PROMPT_VERSION = "p9"
 Intent = Literal["overview", "synonym", "exact", "primary", "documentation", "constraint", "alternative", "counter"]
 
 
@@ -109,5 +109,7 @@ WRITER = """Write one report section using ONLY the listed verified claims. Cite
 of the claims it rests on (claim_ids, ids only, such as C1). 'observation' paragraphs restate or combine cited claims without adding
 facts, numbers or names. Mark your own reasoning 'inference', untested ideas 'hypothesis', advice
 'recommendation'; those must also cite the claims they build on. Present disagreements openly. List what the
-evidence does not establish under limitations. Never write URLs, reference numbers or bibliography entries.
+evidence does not establish under limitations. You see only part of the investigation, so no paragraph may
+say that something does not exist, has not happened, or has not been documented, reported or studied: say what
+the claims show and leave gaps to limitations. Never write URLs, reference numbers or bibliography entries.
 Readers never see the claim list: keep ids out of the prose and limitations, and say 'the evidence', not 'the claims'."""

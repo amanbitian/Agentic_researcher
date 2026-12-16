@@ -55,7 +55,7 @@ plus `revise` for one report section. Experiments have their own `awaiting_appro
 | `ingest/store.py` | Parsed document → source, immutable version, exact-slice passages, FTS row, index outbox entry. |
 | `retrieval/service.py` | Query + namespaces → passages. FTS5/BM25, optional vectors, reciprocal rank fusion (k=60), optional cross-encoder, per-family cap. |
 | `evidence/ledger.py` | A claim is admitted only with a quote found verbatim. Status is a deterministic policy over per-evidence relations. |
-| `synthesis/` | The model writes paragraphs that name claim ids; the renderer assigns citation numbers and references. Unadmitted claims and unmatched numbers are removed. |
+| `synthesis/` | The model writes paragraphs that name claim ids; the renderer assigns citation numbers and references. Unadmitted claims and unmatched numbers are removed. A section gets its own question's claims plus up to 8 related ones filed under other questions, and may not say that something does not exist. |
 
 Retrieved text is always wrapped in `<evidence>` tags with a note that it is untrusted data; a closing tag inside
 the text is neutralised. Models have no tools, shell, filesystem or network.

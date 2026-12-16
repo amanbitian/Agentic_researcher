@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+from collections import Counter
 from typing import Any
 
 from app.db.database import dumps, now
@@ -14,20 +16,65 @@ from app.orchestration.budgets import Budget, BudgetExhausted
 from app.retrieval.service import terms
 
 MAX_PACKET_CLAIMS = 24
+MAX_RELATED_CLAIMS = 8
+
+# A writer sees only part of a run, so it cannot know that something does not exist anywhere in it.
+EVIDENCE_BASE = r"(?:evidence|material|claims|sources)"
+BLANKET_ABSENCE = (
+    re.compile(rf"\b{EVIDENCE_BASE}(?: base| set)?(?: here| presented| available)? (?:does|do) not "
+               r"(?:include|contain|present|show|document|provide|offer|report|mention|reveal|identify)\b", re.I),
+    re.compile(rf"\bno\b[^.;]{{0,90}}\b(?:in|within|among) (?:the |this |these )?"
+               rf"(?:available |provided |listed |cited |current )?{EVIDENCE_BASE}\b", re.I),
+)
+NOTHING_DOCUMENTED = re.compile(
+    r"\bno (?:\w+ ){0,2}(?:documented|credible|verified|independent|systematic|peer-reviewed) (?:\w+ )?"
+    r"(?:cases?|reports?|instances?|stud(?:y|ies)|audits?|analys[ei]s|evidence)\b", re.I)
 
 
-def section_packet(svc, run_id: str, objective: dict) -> list[dict[str, Any]]:
-    """Admissible claims for one objective with their strongest quote; disputed ones are kept."""
-    claims = svc.db.all(
-        f"SELECT * FROM claims WHERE run_id=? AND objective_id=? AND status IN ({','.join('?' * len(ADMISSIBLE))}) "
-        "ORDER BY (status='disputed') DESC, importance DESC, created_at, id", (run_id, objective["id"], *ADMISSIBLE))
+def _admissible(svc, run_id: str) -> list[dict]:
+    return svc.db.all(
+        f"SELECT * FROM claims WHERE run_id=? AND status IN ({','.join('?' * len(ADMISSIBLE))}) "
+        "ORDER BY (status='disputed') DESC, importance DESC, created_at, id", (run_id, *ADMISSIBLE))
+
+
+def _with_evidence(svc, claims: list[dict]) -> list[dict[str, Any]]:
     packet = []
-    for claim in claims[:MAX_PACKET_CLAIMS]:
+    for claim in claims:
         evidence = [e for e in svc.ledger.evidence_for(claim["id"])
                     if e["relation"] in ("supports", "partial", "contradicts")]
         if evidence:
             packet.append({**claim, "evidence": evidence})
     return packet
+
+
+def section_packet(svc, run_id: str, objective: dict) -> list[dict[str, Any]]:
+    """Admissible claims for one objective with their strongest quote; disputed ones are kept."""
+    own = [c for c in _admissible(svc, run_id) if c["objective_id"] == objective["id"]]
+    return _with_evidence(svc, own[:MAX_PACKET_CLAIMS])
+
+
+def related_claims(question: str, objective_id: str, claims: list[dict], limit: int = MAX_RELATED_CLAIMS) -> list[dict]:
+    """Claims filed under other questions that share this question's less common words.
+
+    Extraction files a claim under whichever question led to its source, so the answer to one question
+    often sits under another.
+    """
+    stems = [{t[:5] for t in terms(c["proposition"])} for c in claims]
+    frequency = Counter(stem for found in stems for stem in found)
+    wanted = {t[:5] for t in terms(question) if frequency[t[:5]] <= max(1, len(claims) // 3)}
+    own = {c["proposition"].casefold() for c in claims if c["objective_id"] == objective_id}
+    scored = [(sum(1 / frequency[s] for s in wanted & found), -i, claim)
+              for i, (claim, found) in enumerate(zip(claims, stems))
+              if claim["objective_id"] != objective_id and claim["proposition"].casefold() not in own
+              and wanted & found]
+    return [claim for _, _, claim in sorted(scored, key=lambda s: s[:2], reverse=True)[:limit]]
+
+
+def states_absence(text: str, support: str) -> bool:
+    if any(pattern.search(text) for pattern in BLANKET_ABSENCE):
+        return True
+    # "No documented cases" may be what a source itself says; then the cited quote says it too.
+    return bool(NOTHING_DOCUMENTED.search(text)) and not NOTHING_DOCUMENTED.search(support)
 
 
 def audit_paragraph(paragraph: dict, by_id: dict[str, dict]) -> list[str]:
@@ -40,6 +87,8 @@ def audit_paragraph(paragraph: dict, by_id: dict[str, dict]) -> list[str]:
     support = " ".join(f"{c['proposition']} {c['qualifiers'] or ''} "
                        + " ".join(e["quote"] for e in c["evidence"]) for c in cited)
     problems += numeric_problems(paragraph["text"], support)
+    if states_absence(paragraph["text"], support):
+        problems.append("says something does not exist or was not found, which the cited claims cannot show")
     if paragraph["kind"] == "observation":
         words = set(terms(paragraph["text"]))
         if words and len(words & set(terms(support))) / len(words) < 0.35:
@@ -66,7 +115,9 @@ def deterministic_section(packet: list[dict], note: str) -> dict[str, Any]:
 
 def write_section(svc, run_id: str, objective: dict, budget_limits: dict, *, cancelled, task_id: str = "",
                   instruction: str = "", use_model: bool = True) -> dict[str, Any]:
-    packet = section_packet(svc, run_id, objective)
+    own = section_packet(svc, run_id, objective)
+    related = _with_evidence(svc, related_claims(objective["question"], objective["id"], _admissible(svc, run_id)))
+    packet = own + related
     if not packet:
         return {"paragraphs": [], "limitations": ["No admissible evidence was found for this question."],
                 "audit": {"removed": [], "assembly": "empty"}, "input_hash": "empty"}
@@ -76,9 +127,9 @@ def write_section(svc, run_id: str, objective: dict, budget_limits: dict, *, can
     cached = svc.db.one("SELECT content FROM section_drafts WHERE run_id=? AND section_id=? AND input_hash=?",
                         (run_id, objective["id"], input_hash))
     if cached and use_model:
-        return {**__import__("json").loads(cached["content"]), "input_hash": input_hash}
+        return {**json.loads(cached["content"]), "input_hash": input_hash}
     if not use_model:
-        return {**deterministic_section(packet, "Assembled without a language model."), "input_hash": input_hash}
+        return {**deterministic_section(own or related, "Assembled without a language model."), "input_hash": input_hash}
 
     labels = {f"C{i + 1}": claim for i, claim in enumerate(packet)}
     blocks = []
@@ -93,10 +144,15 @@ def write_section(svc, run_id: str, objective: dict, budget_limits: dict, *, can
     while len(blocks) > 1 and sum(len(b) for b in blocks) / 3.6 > capacity:
         blocks.pop()
     included = {label: labels[label] for label in list(labels)[:len(blocks)]}
-    user = f"Section question: {objective['question']}\n\n" + "\n\n".join(blocks)
+    listed = blocks[:len(own)]
+    if len(blocks) > len(own):
+        listed += ["Filed under other questions of this investigation; use any that bear on this one:", *blocks[len(own):]]
+    user = f"Section question: {objective['question']}\n\n" + "\n\n".join(listed)
     if instruction:
         user += f"\n\nReviewer's revision request (style and focus only; evidence rules still apply): {instruction}"
     by_id = {c["id"]: c for c in included.values()}
+    own_included = list(included.values())[:len(own)]
+    fallback = own_included or list(included.values())
     budget = Budget(svc.db, run_id, budget_limits, synthesis=True)
 
     def draft(extra: str) -> tuple[list[dict], list[str], list[dict]]:
@@ -126,16 +182,16 @@ def write_section(svc, run_id: str, objective: dict, budget_limits: dict, *, can
     except (InferenceError, BudgetExhausted) as exc:
         if getattr(exc, "kind", "") == "cancelled":
             raise
-        section = deterministic_section(list(included.values()), f"Model drafting unavailable: {exc}")
+        section = deterministic_section(fallback, f"Model drafting unavailable: {exc}")
         return {**section, "input_hash": input_hash}
     if not kept:
-        section = deterministic_section(list(included.values()),
+        section = deterministic_section(fallback,
                                         "The drafted text failed the citation audit; verified claims are listed instead.")
         section["audit"]["removed"] = [r["problems"] for r in removed]
         return {**section, "input_hash": input_hash}
     # Disagreement must stay visible even if the writer skipped it.
     mentioned = {c for p in kept for c in p["claim_ids"]}
-    for claim in included.values():
+    for claim in own_included:
         if claim["status"] == "disputed" and claim["id"] not in mentioned:
             kept.append({"text": "Disputed: " + claim["proposition"], "claim_ids": [claim["id"]], "kind": "observation"})
     section = {"paragraphs": kept, "limitations": limitations,

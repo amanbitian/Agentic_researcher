@@ -76,5 +76,5 @@ configure the embedding and reranker models, add human-labelled tasks, and compa
 
 | Suite | Result on 16 December 2026 |
 | --- | --- |
-| `pytest backend/tests` | 94 passed (offline, fixtures) |
+| `pytest backend/tests` | 105 passed (offline, fixtures) |
 | `npm run e2e` | 12 passed: 6 journeys on desktop and mobile viewports in Edge, with axe WCAG 2 A/AA checks |

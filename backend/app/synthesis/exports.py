@@ -31,6 +31,8 @@ def blocks(data: dict) -> list[tuple[str, str]]:
         for paragraph in section["paragraphs"]:
             marks = "".join(f"[{n}]" for n in sorted({c["number"] for c in paragraph.get("citations", [])}))
             out.append(("p", f"{KIND_LABEL[paragraph['kind']]}{paragraph['text']} {marks}".strip()))
+        if section.get("objective_id") and section.get("limitations"):
+            out.append(("note", "Not settled by the evidence used for this section:"))
         out += [("li", item) for item in section.get("limitations", [])]
     out.append(("h2", "Limitations and gaps"))
     out += [("li", item) for item in data["limitations"]] or [("p", "None recorded.")]

@@ -83,6 +83,7 @@ function Report({ id }: { id: string }) {
                   ))}
                 </p>
               ))}
+              {s.objective_id && s.limitations?.length > 0 && <Note>Not settled by the evidence used for this section:</Note>}
               {s.limitations?.map((l: string) => <Note key={l}>· {l}</Note>)}
               {s.objective_id && r.version === latest && (
                 <details className="text-sm"><summary className="cursor-pointer text-mute">Regenerate this section</summary>

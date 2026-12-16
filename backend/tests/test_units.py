@@ -260,3 +260,43 @@ def test_a_model_name_borrowed_from_the_question_is_rejected():
     assert not borrowed_names("The SpeedyBee F405WING provides a 5V BEC", asked, wing)
     assert not borrowed_names("The SpeedyBee F405WING drives any ESC", "SpeedyBee ESC pads", wing)
     assert not borrowed_names("The SpeedyBee F405 AIO provides a 5V BEC", asked, "SpeedyBee F405 AIO manual: 5V")
+
+
+# Sentences real local models wrote in a section that had never been shown what another section reported.
+@pytest.mark.parametrize("text", [
+    "However, the evidence does not include any documented case, credible report, or systematic study of sabotage.",
+    "The most accurate characterization is that no documented cases of intentional sabotage are presented.",
+    "There is no evidence in the available material connecting these representations to undermining of projects.",
+    "No independent technical audit or peer-reviewed analysis appears in the evidence.",
+])
+def test_a_section_may_not_say_that_something_does_not_exist(text):
+    from app.synthesis.writer import states_absence
+
+    assert states_absence(text, "Claude has not been trained to sabotage work.")
+
+
+@pytest.mark.parametrize("text,support", [
+    ("This case study is not peer-reviewed and does not report reliability measures.", "a case study"),
+    ("The evidence suggests the model does not know what it does not know.", "it does not know"),
+    ("There is no single benchmark for reliability, so results depend on the task.", "benchmarks differ by task"),
+    ("The vendor found no documented cases of data loss.", "We found no documented cases of data loss."),
+])
+def test_ordinary_negatives_and_quoted_findings_are_kept(text, support):
+    from app.synthesis.writer import states_absence
+
+    assert not states_absence(text, support)
+
+
+def test_claims_filed_under_another_question_reach_the_section_that_needs_them():
+    from app.synthesis.writer import related_claims
+
+    def claim(objective, proposition):
+        return {"objective_id": objective, "proposition": proposition}
+
+    claims = [claim("complaints", "Users claim that Claude is purposefully sabotaging their work."),
+              claim("complaints", "Claude accepts images as input."),
+              claim("limits", "Claude's precision degrades over long sessions."),
+              claim("cases", "Claude is instructed not to sabotage tasks."),
+              claim("limits", "Claude can leak credentials."), claim("limits", "Claude misses elections.")]
+    found = related_claims("Are there reports that Claude sabotages user projects?", "cases", claims)
+    assert found == [claims[0]]  # the shared topic word "Claude" alone is not enough

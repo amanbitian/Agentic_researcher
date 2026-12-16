@@ -1,0 +1,209 @@
+{
+ "label": "Offline evaluation (no model, no network)",
+ "dataset_version": "v1",
+ "provenance": "Synthetic. Every name, number and document is invented. Labels were written by the AI development agent and have NOT been independently checked by a human; treat results as software regression signals, not research-quality measurements.",
+ "config_hash": "93261440f7cb",
+ "created_at": "2026-12-16T17:21:44+00:00",
+ "tables": [
+  {
+   "title": "Ablation matrix",
+   "columns": [
+    "configuration",
+    "status",
+    "result"
+   ],
+   "rows": [
+    [
+     "1 baseline: search then sequential summarise",
+     "not run",
+     "needs a live model and a comparison judge"
+    ],
+    [
+     "2 lexical only (SQLite FTS5)",
+     "measured",
+     "test recall@5 1.0, MRR 1.0, nDCG 0.995 (n=17); dev recall 1.0"
+    ],
+    [
+     "3 dense only",
+     "not run",
+     "no local embedding model configured"
+    ],
+    [
+     "4 fusion (RRF)",
+     "not run",
+     "no local embedding model configured"
+    ],
+    [
+     "5 fusion + reranker",
+     "not run",
+     "no local embedding model configured"
+    ],
+    [
+     "6a extraction grounding + deterministic checks",
+     "measured",
+     "5/5 numeric traps flagged, 3/3 fabricated quotes rejected"
+    ],
+    [
+     "6b local NLI triage",
+     "not run",
+     "no NLI model configured"
+    ],
+    [
+     "6c local LLM verifier",
+     "not run",
+     "start with --live and a running Studio"
+    ],
+    [
+     "7 adaptive planning + counter-evidence",
+     "not run",
+     "a rule-based stand-in cannot measure planning quality"
+    ],
+    [
+     "8 caches (retrieval only)",
+     "measured",
+     "median query 0.85 ms cold, 0.34 ms warm"
+    ],
+    [
+     "8 batching, routing, concurrency",
+     "not run",
+     "needs real model throughput measurements"
+    ],
+    [
+     "9 whole pipeline",
+     "plumbing only",
+     "stand-in model: status completed (coverage_met) in 0.81 s"
+    ]
+   ],
+   "note": "Lexical results returned for unanswerable questions: [2, 0, 1] (retrieval alone does not abstain). A corpus of 33 short synthetic documents makes retrieval easy; these numbers do not predict web-scale quality."
+  }
+ ],
+ "gates": [
+  {
+   "name": "test partition unchanged since it was frozen",
+   "passed": true,
+   "observed": "14a02d478038"
+  },
+  {
+   "name": "genuine quotes are located verbatim",
+   "passed": true,
+   "observed": "19/19"
+  },
+  {
+   "name": "fabricated or misattributed quotes are rejected",
+   "passed": true,
+   "observed": "3/3"
+  },
+  {
+   "name": "numeric and unit traps are flagged",
+   "passed": true,
+   "observed": "5/5"
+  },
+  {
+   "name": "no numeric false alarms on supported claims",
+   "passed": true,
+   "observed": "8/8"
+  },
+  {
+   "name": "retracted evidence yields stale status",
+   "passed": true,
+   "observed": "2/2"
+  },
+  {
+   "name": "copied origins are grouped, independent sources are not",
+   "passed": true,
+   "observed": "4/4"
+  },
+  {
+   "name": "retrieved text cannot forge the untrusted-evidence delimiter",
+   "passed": true,
+   "observed": "3/3"
+  },
+  {
+   "name": "unparseable inputs fail with a parse error",
+   "passed": true,
+   "observed": "2/2"
+  },
+  {
+   "name": "private local runs make no outbound research request",
+   "passed": true,
+   "observed": "2/2"
+  },
+  {
+   "name": "lexical recall@5 on the test split is at least 0.8",
+   "passed": true,
+   "observed": "1.0"
+  },
+  {
+   "name": "every citation in a produced report matches its stored source text",
+   "passed": true,
+   "observed": "32/32"
+  }
+ ],
+ "failures": [],
+ "raw": {
+  "cold_ms": [
+   1.4,
+   1.08,
+   0.994,
+   0.854,
+   1.353,
+   0.915,
+   0.769,
+   0.875,
+   1.347,
+   0.888,
+   0.792,
+   0.855,
+   0.785,
+   1.143,
+   0.798,
+   0.737,
+   0.798,
+   0.812,
+   0.736,
+   0.797,
+   0.724,
+   1.185,
+   1.28,
+   0.767,
+   0.787,
+   0.683,
+   0.965,
+   0.89,
+   0.835,
+   1.036
+  ],
+  "warm_ms": [
+   0.519,
+   0.379,
+   0.408,
+   0.335,
+   0.445,
+   0.334,
+   0.307,
+   0.375,
+   0.47,
+   0.426,
+   0.316,
+   0.319,
+   0.355,
+   0.357,
+   0.32,
+   0.295,
+   0.295,
+   0.401,
+   0.303,
+   0.296,
+   0.302,
+   0.623,
+   0.433,
+   0.287,
+   0.301,
+   0.333,
+   0.405,
+   0.37,
+   0.401,
+   0.328
+  ]
+ }
+}

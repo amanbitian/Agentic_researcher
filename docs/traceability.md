@@ -22,7 +22,7 @@ are in `limitations.md`.
 | Independence, duplicate origins (3) | `ingest/store.py` | `test_family_grouping_signals`, evaluation gate |
 | Planning, gaps, new queries, stop rules (4) | `orchestration/stages.py` | `test_end_to_end_run_produces_grounded_report`, `test_query_deduplication`, `test_plan_review_and_edit` |
 | Prompt-injection isolation (4) | `untrusted()` | `test_evidence_wrapper_cannot_be_closed_from_inside`, evaluation gate |
-| Sectioned reports, revision, citations, exports (5) | `synthesis/` | `test_section_revision_creates_a_new_version`, `test_key_findings_state_a_repeated_claim_once`, E2E export hashes and diff |
+| Sectioned reports, revision, citations, exports (5) | `synthesis/` | `test_section_revision_creates_a_new_version`, `test_key_findings_state_a_repeated_claim_once`, `test_a_section_may_not_say_that_something_does_not_exist`, `test_a_question_with_no_claims_of_its_own_is_answered_from_related_ones`, E2E export hashes and diff |
 | Workbench screens, review, accessibility (5) | `frontend/src/` | E2E all six journeys, desktop and mobile |
 | Host/Origin checks, token in LAN mode, LAN opt-in with TLS (5) | `main.py`, `security/auth.py` | `test_local_use_needs_no_token_but_keeps_host_and_origin_checks`, `test_lan_mode_needs_the_token`, `test_settings_refuse_remote_inference_and_lan_without_opt_in`, `test_lan_binding_requires_opt_in_and_tls` |
 | Redaction (5) | `observability/events.py` | `test_secrets_are_redacted` |
