@@ -145,7 +145,8 @@ class Retriever:
     def search(self, query: str, *, namespaces: list[str], source_version_ids: list[str] | None = None,
                limit: int = 8, per_family: int = 3, use_cache: bool = True) -> dict[str, Any]:
         cfg = self.settings.retrieval
-        snapshot = (self.db.scalar("SELECT COALESCE(MAX(rowid),0) FROM passages"),
+        snapshot = (self.db.scalar("SELECT COUNT(*) FROM feedback WHERE target_type='source'"),
+                    self.db.scalar("SELECT COALESCE(MAX(rowid),0) FROM passages"),
                     self.db.scalar("SELECT COUNT(*) FROM embeddings"))
         key = "rank:" + hashlib.sha256(dumps([
             RANKING_VERSION, " ".join(terms(query)), sorted(namespaces), sorted(source_version_ids or []),
@@ -170,6 +171,11 @@ class Retriever:
             # Relevance first, weighted by how far the kind of source can be relied on. Retracted work is out.
             trust = {i: quality(r["source_type"], r["url"] or "", access_level=r["access_level"],
                                 retraction=r["retraction_status"] or "")[0] for i, r in rows.items()}
+            # Sources a reader rated poorly count for less from then on.
+            distrusted = {r["target_id"] for r in self.db.all(
+                "SELECT target_id FROM feedback WHERE target_type='source' AND rating IS NOT NULL "
+                "GROUP BY target_id HAVING AVG(rating)<=2")}
+            trust = {i: t * (0.4 if rows[i]["source_id"] in distrusted else 1) for i, t in trust.items()}
             ordered = sorted((i for i in ordered if rows[i]["retraction_status"] != "retracted"),
                              key=lambda i: (-fused[i] * (0.7 + 0.6 * trust[i]), i))[:cfg.shortlist]
             scores = self.models.rerank(query, [rows[i]["text"] for i in ordered]) if cfg.rerank else None

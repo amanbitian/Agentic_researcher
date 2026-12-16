@@ -68,6 +68,11 @@ class Budget:
                     emit(self.db, self.run_id, "budget_warning", resource=resource, percent=int(threshold * 100))
         return row
 
+    def reserve_all(self, wanted: list[tuple[str, float]], ref: str = "") -> list[int]:
+        """All of them or none: a refused second reservation must not leave the first one charged."""
+        with self.db.tx():
+            return [self.reserve(resource, amount, ref) for resource, amount in wanted]
+
     def reconcile(self, reservation: int, actual: float) -> None:
         self.db.run("UPDATE budget_reservations SET actual=? WHERE id=?", (actual, reservation))
 

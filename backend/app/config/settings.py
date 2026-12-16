@@ -27,6 +27,9 @@ class InferenceSettings(Strict):
     context_window_override: int = Field(0, ge=0)  # 0 = use what the server reports
     default_context_window: int = Field(8192, ge=2048)  # used only when nothing reports one
     disable_thinking: bool = True
+    # Extra output tokens for reasoning, per agent role (planner, review, extract, verify, conflict, followup,
+    # synthesize, audit, triage). A role listed with more than 0 thinks; the others do not.
+    thinking_budgets: dict[str, int] = Field(default_factory=dict)
     send_no_history: bool = True  # ask Studio not to archive prompt content
     allow_remote_endpoint: bool = False
     release_models_we_loaded: bool = True

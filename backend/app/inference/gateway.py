@@ -12,7 +12,7 @@ import re
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, TypeVar
 
 import httpx
@@ -180,14 +180,19 @@ class InferenceGateway:
             match = re.search(r"(\d+(?:\.\d+)?)\s*b(?![a-z])", str(server.get("model", "")), re.I)
             return float(match.group(1)) if match else 0.0
 
-        ranked = sorted(loaded, key=size)
+        def room(server: dict[str, Any]) -> int:
+            return int(server.get("context_window") or 0)
+
+        ranked = sorted(loaded, key=lambda s: (size(s), room(s)))
+        roomy = [s for s in ranked if room(s) >= 16_000 or not room(s)] or ranked
         out = {}
         for tier, configured in (("fast", config.fast_alias), ("reasoning", config.reasoning_alias)):
             configured = override.get(tier) or configured
             alias, source, server, reason = configured, "configured", None, ""
             if not alias:
                 if ranked:
-                    server = ranked[0] if tier == "fast" else ranked[-1]
+                    # fast: the smallest that still takes a full evidence packet; reasoning: the largest
+                    server = roomy[0] if tier == "fast" else ranked[-1]
                     alias, source = server["target"], "auto: loaded in Studio"
                 else:
                     listed = [m["id"] for m in caps["models"] if m.get("loaded") is not False]
@@ -228,6 +233,9 @@ class InferenceGateway:
     # ---- generation ------------------------------------------------------
     def complete(self, envelope: Envelope, system: str, user: str, schema: type[T], *,
                  escalate: bool = True) -> tuple[T, dict[str, Any]]:
+        thinking = self.settings.inference.thinking_budgets.get(envelope.role, 0)
+        if thinking > 0:
+            envelope = replace(envelope, max_output_tokens=envelope.max_output_tokens + thinking)
         tiers = [envelope.tier] + (["reasoning"] if escalate and envelope.tier == "fast" else [])
         last: InferenceError | None = None
         tried: set[str] = set()
@@ -272,13 +280,17 @@ class InferenceGateway:
                 raise InferenceError("Deadline passed before the model call", kind="deadline")
             reservations = []
             if envelope.budget is not None:
-                reservations = [envelope.budget.reserve("llm_input_tokens", estimate, envelope.trace_id),
-                                envelope.budget.reserve("llm_output_tokens", envelope.max_output_tokens,
-                                                        envelope.trace_id)]
+                reservations = envelope.budget.reserve_all(
+                    [("llm_input_tokens", estimate), ("llm_output_tokens", envelope.max_output_tokens)],
+                    envelope.trace_id)
             queued = time.monotonic()
             with self._lock:
                 slots = self._slots.setdefault(alias, PrioritySlots(self.settings.inference.max_concurrency_per_alias))
-            slots.acquire(envelope.priority, envelope.cancelled)
+            try:
+                slots.acquire(envelope.priority, envelope.cancelled)
+            except InferenceError:
+                self._settle(envelope, reservations, 0, 0)  # nothing was sent
+                raise
             meta = {"alias": alias, "tier": tier, "queue_ms": round((time.monotonic() - queued) * 1000, 1)}
             try:
                 text = self._post(envelope, alias, messages, schema, meta)
@@ -318,8 +330,9 @@ class InferenceGateway:
         payload: dict[str, Any] = {"model": alias, "messages": messages, "max_tokens": envelope.max_output_tokens,
                                    "temperature": 0.1, "seed": 7, "stream": True,
                                    "stream_options": {"include_usage": True}}
-        if self.settings.inference.disable_thinking and (alias, "thinking") not in self._unsupported:
-            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        thinks = self.settings.inference.thinking_budgets.get(envelope.role, 0) > 0
+        if (thinks or self.settings.inference.disable_thinking) and (alias, "thinking") not in self._unsupported:
+            payload["chat_template_kwargs"] = {"enable_thinking": thinks}
         if (alias, "json_schema") not in self._unsupported:
             payload["response_format"] = {"type": "json_schema", "json_schema": {
                 "name": schema.__name__, "schema": schema.model_json_schema()}}

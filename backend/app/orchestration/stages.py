@@ -600,13 +600,16 @@ def verify(ctx: Context) -> dict:
         tier = "reasoning" if claim["importance"] == 3 else "fast"
         # Figures and critical claims need two different models to agree.
         second = two_models and (claim["importance"] == 3 or claim["claim_type"] == "measurement")
+        rejected = ledger.rejected_by_reviewer(claim["proposition"])
         for evidence in ledger.evidence_for(claim["id"]):
             if evidence["text_hash"] not in documents:
                 text = svc.artifacts.text(evidence["text_hash"])
                 documents[evidence["text_hash"]] = (text, definitions(text))
             text, defined = documents[evidence["text_hash"]]
             window = _context_window(text, evidence)
-            if evidence["quote"] not in text:
+            if rejected:
+                problems = [f"a reviewer rejected this statement in an earlier run: {rejected}"]
+            elif evidence["quote"] not in text:
                 problems = ["stored quote no longer matches the source text"]
             else:
                 source = f"{evidence['title']} {evidence['url']} {evidence['quote']} {window}"

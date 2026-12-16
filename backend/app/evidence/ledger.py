@@ -204,6 +204,16 @@ class Ledger:
             out.append({**objective, "status": status, "coverage": coverage})
         return out
 
+    def rejected_by_reviewer(self, proposition: str) -> str:
+        """Why a person rejected this statement before, or ''. Reviews carry over to later runs."""
+        rows = self.db.all(
+            "SELECT c.proposition,v.rationale FROM verifications v JOIN claims c ON c.id=v.claim_id "
+            "WHERE v.method='human' AND v.result='unsupported' ORDER BY v.id DESC LIMIT 500")
+        for row in rows:
+            if similarity(row["proposition"], proposition) >= 0.85 and same_statement(row["proposition"], proposition):
+                return row["rationale"] or "rejected on review"
+        return ""
+
     def review(self, claim_id: str, decision: str, reason: str, reviewer: str) -> None:
         """A human decision is a new version with its rationale; sources are untouched."""
         if decision not in {"human_reviewed", "disputed", "unsupported", "hypothesis"}:
