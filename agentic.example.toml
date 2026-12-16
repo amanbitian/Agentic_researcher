@@ -1,0 +1,38 @@
+# Copy to agentic.toml. Every value shown is the default unless noted. No secrets belong here.
+host = "127.0.0.1"
+port = 8765
+local_only = false
+timezone = "Asia/Kolkata"
+# Folders the research library may import from (nothing else is readable).
+import_roots = []
+disk_limit_mb = 5000
+# LAN access is off. It needs all three of: host, allow_lan and TLS files.
+# allow_lan = true
+# tls_certfile = "/path/cert.pem"
+# tls_keyfile = "/path/key.pem"
+
+[inference]
+base_url = "http://127.0.0.1:8090/v1"   # Dual GPU Studio's OpenAI-compatible service
+fast_alias = ""                          # empty = discover from the server
+reasoning_alias = ""
+max_concurrency_per_alias = 1
+context_window_override = 0              # 0 = use what the server reports
+disable_thinking = true
+send_no_history = true
+release_models_we_loaded = true
+
+[retrieval]
+embedding_model = ""                     # e.g. "BAAI/bge-m3" once downloaded; empty = lexical only
+reranker_model = ""
+nli_model = ""
+device = "cpu"
+
+# Provider tables replace only the keys you give. Enable or disable them in Settings.
+[providers.searxng]
+enabled = true
+base_url = "http://127.0.0.1:8888"
+
+[experiments]
+enabled = false
+runtime = "docker"
+image = "python:3.12-slim"

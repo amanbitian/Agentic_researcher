@@ -1,0 +1,634 @@
+"""Handlers for the research stages. Each does its I/O outside any transaction and returns a
+small JSON result. Writes are idempotent so a re-executed task cannot duplicate records."""
+from __future__ import annotations
+
+import hashlib
+import json
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from app.db.database import dumps, now
+from app.evidence.checks import numeric_problems
+from app.inference.contracts import (CONFLICT, EXTRACTOR, FOLLOWUP, PLANNER, PROMPT_VERSION, VERIFIER,
+                                     ConflictJudgements, Extraction, FollowUp, Plan, Verdicts)
+from app.inference.gateway import Envelope, InferenceError, untrusted
+from app.ingest.chunker import estimate_tokens
+from app.ingest.fetcher import Cancelled, FetchError
+from app.ingest.parsers import ParseError, Parsed, normalize, parse_isolated
+from app.ingest.store import canonical_key, save_document
+from app.observability.events import cache_get, cache_put, emit
+from app.orchestration.budgets import Budget, BudgetExhausted
+from app.orchestration.runs import RunRequest, current_plan, save_plan
+from app.providers.base import ProviderError, Record
+from app.retrieval.service import terms
+from app.security.urlguard import canonical_url
+from app.synthesis import report, writer
+
+SEARCH_TTL = 24 * 3600
+EXTRACTION_TTL = 30 * 24 * 3600
+
+
+@dataclass
+class Context:
+    svc: Any
+    run: dict
+    request: RunRequest
+    limits: dict
+    task: dict
+    cancelled: Callable[[], bool]
+
+    @property
+    def db(self):
+        return self.svc.db
+
+    def budget(self, synthesis: bool = False) -> Budget:
+        return Budget(self.db, self.run["id"], self.limits, synthesis=synthesis)
+
+    def envelope(self, role: str, tier: str, max_output: int, **extra) -> Envelope:
+        return Envelope(role=role, tier=tier, run_id=self.run["id"], task_id=self.task["id"],
+                        priority=self.task["priority"], max_output_tokens=max_output, prompt_version=PROMPT_VERSION,
+                        cancelled=self.cancelled, budget=self.budget(), aliases=self.request.role_aliases, **extra)
+
+    def event(self, type_: str, **payload) -> None:
+        emit(self.db, self.run["id"], type_, **payload)
+
+
+def plan(ctx: Context) -> dict:
+    existing = current_plan(ctx.svc, ctx.run["id"])
+    if existing:
+        return {"version": existing["version"]}
+    limit = int(ctx.limits["max_objectives"])
+    user = (f"Goal: {ctx.request.goal}\nReport type: {ctx.request.template}\n"
+            f"Use {'1 to ' + str(limit) if limit <= 3 else '3 to ' + str(limit)} objectives.")
+    if ctx.request.date_from:
+        user += f"\nOnly developments since {ctx.request.date_from} matter."
+    result, _ = ctx.svc.gateway.complete(ctx.envelope("planner", "reasoning", 2500), PLANNER, user, Plan)
+    result.objectives = result.objectives[:limit]
+    version = save_plan(ctx.svc, ctx.run["id"], result, "model")
+    ctx.event("plan_ready", objectives=len(result.objectives), version=version)
+    return {"version": version}
+
+
+def _provider_search(ctx: Context, adapter, query: str) -> tuple[str, dict, list[Record]]:
+    key = "search:" + hashlib.sha256(dumps([adapter.name, adapter.config.base_url, " ".join(terms(query))]).encode()).hexdigest()
+    cached = cache_get(ctx.db, key, "search")
+    if cached is not None:
+        return adapter.name, {"status": "cached", "count": len(cached)}, [Record(**r) for r in cached]
+    try:
+        records = adapter.search(query, 8)
+    except ProviderError as exc:
+        return adapter.name, {"status": exc.kind, "error": str(exc)[:200], "reset_at": exc.reset_at or None}, []
+    cache_put(ctx.db, key, "search", "public", [r.as_dict() for r in records], SEARCH_TTL)
+    return adapter.name, {"status": "ok", "count": len(records)}, records
+
+
+def eligible_adapters(svc, intent: str) -> list:
+    if svc.settings.local_only:
+        return []
+    return [a for a in svc.adapters.values() if not a.disabled_reason() and a.name != "unpaywall"
+            and (not a.intents or intent in a.intents)]
+
+
+def search(ctx: Context) -> dict:
+    query = ctx.db.one("SELECT * FROM queries WHERE id=?", (ctx.task["payload"]["query_id"],))
+    if query is None or query["status"] == "done":
+        return {"skipped": True}
+    adapters = eligible_adapters(ctx.svc, query["intent"])
+    if not ctx.db.one("SELECT 1 FROM budget_reservations WHERE run_id=? AND resource='queries' AND ref=?",
+                      (ctx.run["id"], query["id"])):
+        ctx.budget().reserve("queries", 1, query["id"])
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        outcomes = list(pool.map(lambda a: _provider_search(ctx, a, query["text"]), adapters))
+    total = 0
+    with ctx.db.tx():
+        ctx.db.run("DELETE FROM search_results WHERE query_id=?", (query["id"],))
+        for name, _, records in outcomes:
+            for record in records:
+                if not (record.url or record.doi or record.arxiv_id):
+                    continue
+                if ctx.request.source_types and record.source_type not in ctx.request.source_types:
+                    continue
+                if ctx.request.date_from and record.published[:10] and len(record.published) >= 10 \
+                        and record.published[:4].isdigit() and record.published[:10] < ctx.request.date_from \
+                        and record.source_type != "paper":  # keep seminal papers
+                    continue
+                ctx.db.insert("search_results", {
+                    "query_id": query["id"], "run_id": ctx.run["id"], "provider": name, "rank": record.rank,
+                    "url": record.url or None, "doi": record.doi or None, "title": record.title,
+                    "snippet": record.snippet[:1000], "published": record.published or None,
+                    "record": dumps(record.as_dict()), "observed_at": record.observed_at,
+                    "candidate_key": canonical_key(record.url, record.doi, record.arxiv_id)})
+                total += 1
+        status = {name: info for name, info, _ in outcomes}
+        ctx.db.run("UPDATE queries SET status='done',providers=?,result_count=? WHERE id=?",
+                   (dumps(status), total, query["id"]))
+    ctx.event("search_done", query_id=query["id"], results=total,
+              failed=[n for n, i in status.items() if i["status"] not in ("ok", "cached")])
+    return {"results": total, "providers": len(adapters)}
+
+
+def candidate_urls(svc, records: list[dict]) -> list[str]:
+    urls: list[str] = []
+    for record in records:
+        if record.get("arxiv_id"):
+            urls.append(f"https://export.arxiv.org/pdf/{record['arxiv_id']}")
+        urls += [record.get("pdf_url", ""), record.get("url", "")]
+    doi = next((r["doi"] for r in records if r.get("doi")), "")
+    unpaywall = svc.adapters.get("unpaywall")
+    if doi and unpaywall and not unpaywall.disabled_reason() and not svc.settings.local_only:
+        try:
+            urls.insert(0, unpaywall.open_access_url(doi))
+        except ProviderError:
+            pass
+    if doi:
+        urls.append(f"https://doi.org/{doi}")
+    return list(dict.fromkeys(u for u in urls if u and u.startswith(("http://", "https://"))))
+
+
+def _retraction(ctx: Context, doi: str, known: str) -> str:
+    adapter = ctx.svc.adapters.get("crossref")
+    if known or not doi or not adapter or adapter.disabled_reason() or ctx.svc.settings.local_only:
+        return known
+    try:
+        found = adapter.lookup(doi)
+    except ProviderError:
+        return known
+    return found.retraction if found else known
+
+
+def fetch(ctx: Context) -> dict:
+    key = ctx.task["payload"]["candidate_key"]
+    rows = ctx.db.all("SELECT r.*,q.objective_id FROM search_results r JOIN queries q ON q.id=r.query_id "
+                      "WHERE r.run_id=? AND r.candidate_key=? ORDER BY r.rank", (ctx.run["id"], key))
+    if not rows or ctx.cancelled():
+        return {"skipped": True}
+    records = [json.loads(r["record"]) for r in rows]
+    best = max(records, key=lambda r: (bool(r.get("abstract")), bool(r.get("doi")), len(r.get("title", ""))))
+    doi = next((r["doi"] for r in records if r.get("doi")), "")
+    arxiv_id = next((r["arxiv_id"] for r in records if r.get("arxiv_id")), "")
+    retraction = next((r["retraction"] for r in records if r.get("retraction")), "")
+    settings = ctx.svc.settings
+
+    def link(version_id: str, source_id: str, status: str, note: str) -> None:
+        with ctx.db.tx():
+            ctx.db.insert("run_sources", {"run_id": ctx.run["id"], "source_version_id": version_id,
+                                          "objective_id": rows[0]["objective_id"], "added_at": now()}, ignore=True)
+            ctx.db.run("UPDATE search_results SET fetch_status=?,fetch_note=?,source_id=? WHERE run_id=? AND candidate_key=?",
+                       (status, note[:300], source_id, ctx.run["id"], key))
+
+    cache_key = "fetch:" + hashlib.sha256(key.encode()).hexdigest()
+    cached = cache_get(ctx.db, cache_key, "fetch")
+    if cached and ctx.db.one("SELECT 1 FROM source_versions WHERE id=?", (cached["source_version_id"],)):
+        link(cached["source_version_id"], cached["source_id"], cached["status"], "from cache")
+        return {"cached": True, **cached}
+
+    budget = ctx.budget()
+    if not ctx.db.one("SELECT 1 FROM budget_reservations WHERE run_id=? AND resource='sources' AND ref=?",
+                      (ctx.run["id"], key)):
+        budget.reserve("sources", 1, key)
+
+    common = {"namespace": "public", "doi": doi, "arxiv_id": arxiv_id, "title": best.get("title", ""),
+              "published": best.get("published", "")[:10], "source_type": best.get("source_type", "web"),
+              "chunk_tokens": settings.retrieval.chunk_tokens, "overlap": settings.retrieval.chunk_overlap,
+              "metadata": {"authors": best.get("authors", [])[:20], "providers": sorted({r["provider"] for r in records})}}
+    landing = next((r["url"] for r in records if r.get("url")), "")
+    note = "no retrievable URL"
+    for url in candidate_urls(ctx.svc, records)[:3]:
+        allowance = int(min(budget.remaining("http_bytes"), settings.fetch.max_bytes))
+        if allowance < 10_000:
+            raise BudgetExhausted("http_bytes")
+        reservation = budget.reserve("http_bytes", allowance, key)
+        used = 0
+        try:
+            got = ctx.svc.fetcher.fetch(url, max_bytes=allowance, cancelled=ctx.cancelled)
+            used = len(got.body)
+            parsed = parse_isolated(got.body, got.content_type, settings.fetch.max_pdf_pages,
+                                    settings.fetch.parse_timeout_seconds)
+        except (FetchError, ParseError) as exc:
+            note = str(exc)
+            continue
+        finally:
+            budget.reconcile(reservation, used)
+        if len(parsed.text) < 200:
+            note = "page had too little readable text"
+            continue
+        saved = save_document(ctx.db, ctx.svc.artifacts, parsed=parsed, raw=got.body, mime=got.content_type,
+                              url=landing or url, final_url=got.final_url, access_level="full",
+                              retraction=_retraction(ctx, doi, retraction), **common)
+        link(saved["source_version_id"], saved["source_id"], "retrieved", "")
+        cache_put(ctx.db, cache_key, "fetch", "public", {**saved, "status": "retrieved"}, SEARCH_TTL)
+        ctx.event("source_retrieved", source_id=saved["source_id"], title=(best.get("title") or parsed.title)[:160])
+        return {**saved, "status": "retrieved"}
+
+    abstract = next((r["abstract"] for r in records if len(r.get("abstract", "")) >= 200), "")
+    if abstract:
+        parsed = Parsed(title=best.get("title", ""), text=normalize(f"{best.get('title', '')}\n\n{abstract}"),
+                        warnings=[f"Only the abstract was retrieved ({note})"])
+        saved = save_document(ctx.db, ctx.svc.artifacts, parsed=parsed, raw=None, mime="text/plain", url=landing,
+                              access_level="abstract_only", retraction=_retraction(ctx, doi, retraction), **common)
+        link(saved["source_version_id"], saved["source_id"], "abstract_only", note)
+        ctx.event("source_abstract_only", source_id=saved["source_id"], title=best.get("title", "")[:160])
+        return {**saved, "status": "abstract_only", "note": note}
+
+    ctx.db.run("UPDATE search_results SET fetch_status='failed',fetch_note=? WHERE run_id=? AND candidate_key=?",
+               (note[:300], ctx.run["id"], key))
+    ctx.event("source_failed", url=canonical_url(landing)[:200] if landing else key[:200], reason=note[:200])
+    return {"status": "failed", "note": note}
+
+
+def run_source_versions(svc, run_id: str, request: RunRequest) -> tuple[list[str], list[str]]:
+    ids = [r["source_version_id"] for r in svc.db.all("SELECT source_version_id FROM run_sources WHERE run_id=?", (run_id,))]
+    namespaces = ["public"]
+    for collection in request.collections if request.scope != "web" else []:
+        namespaces.append(f"col:{collection}")
+        ids += [r["id"] for r in svc.db.all(
+            "SELECT v.id FROM collection_members m JOIN source_versions v ON v.source_id=m.source_id "
+            "WHERE m.collection_id=? AND v.version=(SELECT MAX(version) FROM source_versions WHERE source_id=m.source_id)",
+            (collection,))]
+    return list(dict.fromkeys(ids)), namespaces
+
+
+def extract(ctx: Context) -> dict:
+    objective = ctx.db.one("SELECT * FROM objectives WHERE id=?", (ctx.task["objective_id"],))
+    ids, namespaces = run_source_versions(ctx.svc, ctx.run["id"], ctx.request)
+    seen: set[str] = set()
+    for row in ctx.db.all("SELECT result FROM tasks WHERE run_id=? AND kind='extract' AND objective_id=? AND status='done'",
+                          (ctx.run["id"], objective["id"])):
+        seen |= set(json.loads(row["result"] or "{}").get("passages", []))
+    wanted = int(ctx.limits["passages_per_objective"])
+    ctx.svc.retriever.process_outbox(1000)
+    query = f"{objective['question']} {objective['criteria'] or ''}"
+    found = ctx.svc.retriever.search(query, namespaces=namespaces, source_version_ids=ids,
+                                     limit=wanted + len(seen), per_family=4)
+    passages = [p for p in found["results"] if p["id"] not in seen][:wanted]
+    if not passages:
+        return {"passages": [], "claims": 0, "mode": found["mode"]}
+
+    capacity = min(ctx.svc.gateway.capacity("fast", 2200) - 700, 6000)
+    batches: list[list[dict]] = [[]]
+    size = 0
+    for passage in passages:
+        cost = estimate_tokens(passage["text"]) + 40
+        if batches[-1] and (size + cost > capacity or len(batches[-1]) >= 5):
+            batches.append([])
+            size = 0
+        batches[-1].append(passage)
+        size += cost
+    added, rejected, processed = 0, 0, []
+    model = ctx.svc.gateway.aliases(override=ctx.request.role_aliases)["fast"]["alias"]
+    for batch in batches:
+        if ctx.cancelled():
+            raise Cancelled()
+        labels = {f"P{i + 1}": p for i, p in enumerate(batch)}
+        user = f"Research question: {objective['question']}\n\n" + "\n\n".join(
+            untrusted(label, p["text"]) for label, p in labels.items())
+        key = "extract:" + hashlib.sha256(dumps([PROMPT_VERSION, model, objective["question"],
+                                                 [p["id"] for p in batch]]).encode()).hexdigest()
+        data = cache_get(ctx.db, key, "extraction")
+        if data is None:
+            try:
+                result, _ = ctx.svc.gateway.complete(ctx.envelope("extract", "fast", 2200), EXTRACTOR, user, Extraction)
+            except InferenceError as exc:
+                if exc.kind in ("invalid_output", "context_overflow"):
+                    ctx.event("extraction_skipped", objective_id=objective["id"], reason=str(exc)[:200])
+                    continue
+                raise
+            data = result.model_dump()
+            private = any(p["namespace"] != "public" for p in batch)
+            cache_put(ctx.db, key, "extraction", "private" if private else "public", data, EXTRACTION_TTL)
+        for item in data["claims"]:
+            label = item["passage"].strip("[] ")
+            passage = labels.get(label)
+            claim_id = passage and ctx.svc.ledger.add_claim(
+                run_id=ctx.run["id"], objective_id=objective["id"], proposition=item["claim"],
+                qualifiers=item["qualifiers"], claim_type=item["claim_type"], importance=objective["importance"],
+                round_=ctx.task["round"], passage=passage, quote=item["quote"])
+            if claim_id:
+                added += 1
+            else:
+                rejected += 1
+        processed += [p["id"] for p in batch]
+    ctx.event("claims_extracted", objective_id=objective["id"], accepted=added, rejected_unlocatable=rejected)
+    return {"passages": processed, "claims": added, "rejected_quotes": rejected, "mode": found["mode"]}
+
+
+def _context_window(svc, evidence: dict, radius: int = 400) -> str:
+    text = svc.artifacts.text(evidence["text_hash"])
+    return text[max(0, evidence["start"] - radius):evidence["end"] + radius]
+
+
+def verify(ctx: Context) -> dict:
+    svc, ledger = ctx.svc, ctx.svc.ledger
+    claims = ctx.db.all("SELECT * FROM claims WHERE run_id=? AND objective_id=? AND status='unverified' ORDER BY importance DESC,id",
+                        (ctx.run["id"], ctx.task["objective_id"]))
+    aliases = svc.gateway.aliases(override=ctx.request.role_aliases)
+    pending: dict[str, list] = {"fast": [], "reasoning": []}
+    for claim in claims:
+        tier = "reasoning" if claim["importance"] == 3 else "fast"
+        items = []
+        for evidence in ledger.evidence_for(claim["id"]):
+            window = _context_window(svc, evidence)
+            if evidence["quote"] not in svc.artifacts.text(evidence["text_hash"]):
+                problems = ["stored quote no longer matches the source text"]
+            else:
+                problems = numeric_problems(claim["proposition"], evidence["quote"] + " " + window)
+            if problems:
+                ctx.db.run("UPDATE evidence SET relation='neutral' WHERE id=?", (evidence["id"],))
+                ledger.record_verification(claim["id"], method="deterministic", model="rules",
+                                           input_hash=ledger.input_hash(claim, [evidence], "rules"),
+                                           result="neutral", rationale="; ".join(problems))
+                continue
+            digest = ledger.input_hash(claim, [evidence], aliases[tier]["alias"])
+            cached = ctx.db.one("SELECT id,result FROM verifications WHERE input_hash=? AND method IN ('llm','nli') LIMIT 1", (digest,))
+            if cached:
+                ctx.db.run("UPDATE evidence SET relation=?,verification_id=? WHERE id=?", (cached["result"], cached["id"], evidence["id"]))
+                continue
+            nli = svc.models.nli(window, claim["proposition"])
+            if nli and claim["importance"] < 3 and nli["support"] >= 0.92:
+                vid = ledger.record_verification(claim["id"], method="nli", model=svc.settings.retrieval.nli_model,
+                                                 input_hash=digest, result="supports", rationale="NLI entailment triage",
+                                                 limitations="classifier score only; threshold not calibrated on this corpus")
+                ctx.db.run("UPDATE evidence SET relation='supports',entailment_raw=?,verification_id=? WHERE id=?",
+                           (nli["support"], vid, evidence["id"]))
+                continue
+            items.append((evidence, window, digest, nli))
+        if items:
+            pending[tier].append((claim, items))
+
+    for tier, entries in pending.items():
+        flat = [(claim, *item) for claim, items in entries for item in items]
+        capacity = min(svc.gateway.capacity(tier, 1800) - 600, 6000)
+        index = 0
+        while index < len(flat):
+            if ctx.cancelled():
+                raise Cancelled()
+            batch, size = [], 0
+            while index < len(flat) and len(batch) < 6:
+                claim, evidence, window, *_ = flat[index]
+                cost = estimate_tokens(window + claim["proposition"]) + 60
+                if batch and size + cost > capacity:
+                    break
+                batch.append(flat[index])
+                size += cost
+                index += 1
+            user = "\n\n".join(
+                f"Claim K{i + 1}: {c['proposition']} (qualifiers: {c['qualifiers'] or 'none'})\n"
+                + untrusted(f"K{i + 1}", f"quote: {e['quote']}\ncontext: {w}")
+                for i, (c, e, w, *_) in enumerate(batch))
+            try:
+                result, meta = svc.gateway.complete(ctx.envelope("verify", tier, 1800), VERIFIER, user, Verdicts)
+            except InferenceError as exc:
+                if exc.kind in ("invalid_output", "context_overflow"):
+                    ctx.event("verification_skipped", reason=str(exc)[:200])
+                    continue
+                raise
+            verdicts = {v.claim.strip("[] "): v for v in result.verdicts}
+            for number, (claim, evidence, _, digest, nli) in enumerate(batch, start=1):
+                verdict = verdicts.get(f"K{number}")
+                if verdict is None:
+                    continue
+                note = "single local model judgement; not independent ground truth"
+                if nli and nli["contradiction"] > 0.8 and verdict.verdict == "supports":
+                    note += "; NLI classifier disagreed (predicted contradiction)"
+                vid = ledger.record_verification(claim["id"], method="llm", model=meta["alias"], input_hash=digest,
+                                                 result=verdict.verdict, rationale=verdict.reason, limitations=note)
+                ctx.db.run("UPDATE evidence SET relation=?,entailment_raw=?,verification_id=? WHERE id=?",
+                           (verdict.verdict, (nli or {}).get("support"), vid, evidence["id"]))
+
+    counts: dict[str, int] = {}
+    for claim in claims:
+        evidence = ledger.evidence_for(claim["id"])
+        retracted = any(e["retraction_status"] == "retracted" and e["relation"] in ("supports", "partial") for e in evidence)
+        status, reason = ledger.decide([e["relation"] for e in evidence], retracted)
+        ledger.set_status(claim["id"], status, reason)
+        counts[status] = counts.get(status, 0) + 1
+    ctx.event("claims_verified", objective_id=ctx.task["objective_id"], **counts)
+    return {"statuses": counts}
+
+
+def _conflict_pairs(claims: list[dict]) -> list[tuple[dict, dict]]:
+    scored = []
+    for i, a in enumerate(claims):
+        for b in claims[i + 1:]:
+            left, right = set(terms(a["proposition"])), set(terms(b["proposition"]))
+            overlap = len(left & right) / max(1, len(left | right))
+            differs = bool(numeric_problems(a["proposition"], b["proposition"]))
+            negated = bool({"not", "no", "never"} & (set(a["norm"].split()) ^ set(b["norm"].split())))
+            if overlap >= (0.25 if differs or negated else 0.45):
+                scored.append((overlap + 0.2 * (differs or negated), a, b))
+    return [(a, b) for _, a, b in sorted(scored, key=lambda x: (-x[0], x[1]["id"]))[:10]]
+
+
+def assess(ctx: Context) -> dict:
+    """Conflicts, coverage and the continue/stop decision."""
+    svc, run_id = ctx.svc, ctx.run["id"]
+    for objective in ctx.db.all("SELECT id FROM objectives WHERE run_id=?", (run_id,)):
+        claims = ctx.db.all("SELECT * FROM claims WHERE objective_id=? AND status IN ('supported','partially_supported','disputed') ORDER BY id",
+                            (objective["id"],))
+        pairs = [(a, b) for a, b in _conflict_pairs(claims)
+                 if not ctx.db.one("SELECT 1 FROM conflicts WHERE claim_a=? AND claim_b=?", (a["id"], b["id"]))]
+        if not pairs or ctx.budget().remaining("llm_output_tokens") < 1500:
+            continue
+        user = "\n\n".join(f"Pair N{i + 1}:\n" + untrusted(f"N{i + 1}", f"A: {a['proposition']} ({a['qualifiers']})\nB: {b['proposition']} ({b['qualifiers']})")
+                           for i, (a, b) in enumerate(pairs))
+        try:
+            result, _ = svc.gateway.complete(ctx.envelope("conflict", "reasoning", 1500), CONFLICT, user, ConflictJudgements)
+        except InferenceError as exc:
+            if exc.kind in ("invalid_output", "context_overflow"):
+                continue
+            raise
+        for judgement in result.judgements:
+            label = judgement.pair.strip("[] ").lstrip("N")
+            if not label.isdigit() or not 0 < int(label) <= len(pairs) or judgement.relation in ("agree", "unrelated"):
+                continue
+            a, b = pairs[int(label) - 1]
+            ctx.db.insert("conflicts", {"id": f"cf_{a['id'][4:12]}_{b['id'][4:12]}", "run_id": run_id,
+                                        "objective_id": objective["id"], "claim_a": a["id"], "claim_b": b["id"],
+                                        "kind": judgement.relation, "reason": judgement.reason,
+                                        "status": "unresolved" if judgement.relation == "conflict" else "explained",
+                                        "created_at": now()}, ignore=True)
+            if judgement.relation == "conflict":
+                for claim in (a, b):
+                    svc.ledger.set_status(claim["id"], "disputed", f"conflicts with another claim: {judgement.reason}")
+    coverage = svc.ledger.coverage(run_id, ctx.run["mode"])
+    new_claims = ctx.db.scalar("SELECT COUNT(*) FROM claims WHERE run_id=? AND round=? AND status IN ('supported','partially_supported','disputed')",
+                               (run_id, ctx.task["round"]))
+    no_progress = 0 if new_claims else ctx.run["no_progress"] + 1
+    ctx.db.run("UPDATE runs SET no_progress=? WHERE id=?", (no_progress, run_id))
+
+    gaps = sorted((o for o in coverage if o["status"] in ("unanswered", "weak", "partial")),
+                  key=lambda o: (-o["importance"], ["unanswered", "weak", "partial"].index(o["status"])))
+    budget = ctx.budget()
+    critical = [o for o in gaps if o["importance"] == 3]
+    reason = ""
+    if not gaps:
+        reason = "coverage_met"
+    elif ctx.run["round"] + 1 >= ctx.limits["rounds"]:
+        reason = "max_rounds"
+    elif budget.remaining("queries") < 1:
+        reason = "budget_queries"
+    elif budget.remaining("sources") < 1:
+        reason = "budget_sources"
+    elif no_progress >= 2 and not critical:
+        reason = "no_progress"
+    elif no_progress >= 3:
+        reason = "no_progress"
+    elif ctx.request.scope == "local":
+        reason = "local_corpus_exhausted"
+    queries: list[dict] = []
+    if not reason:
+        tried = [r["text"] for r in ctx.db.all("SELECT text FROM queries WHERE run_id=?", (run_id,))]
+        for objective in gaps[:4]:
+            proposed: list[dict] = []
+            user = (f"Question: {objective['question']}\nGaps: {', '.join(objective['coverage']['gaps'])}\n"
+                    f"Queries already tried:\n" + "\n".join(f"- {t}" for t in tried[-20:]))
+            try:
+                result, _ = svc.gateway.complete(ctx.envelope("followup", "fast", 600), FOLLOWUP, user, FollowUp)
+                proposed = [q.model_dump() for q in result.queries]
+            except InferenceError as exc:
+                if exc.kind not in ("invalid_output", "context_overflow"):
+                    raise
+            if not proposed:  # deterministic fallback keeps the search for counter-evidence alive
+                base = " ".join(terms(objective["question"])[:8])
+                proposed = [{"text": f"{base} limitations criticism", "intent": "counter"},
+                            {"text": f"{base} independent evaluation", "intent": "primary"}]
+            queries += [{**q, "objective_id": objective["id"]} for q in proposed[:2]]
+    ctx.event("assessed", round=ctx.run["round"] + 1, gaps=len(gaps), new_claims=new_claims, stop=reason or None)
+    return {"stop": reason, "queries": queries, "gaps": len(gaps)}
+
+
+def synthesize(ctx: Context) -> dict:
+    objective = ctx.db.one("SELECT * FROM objectives WHERE id=?", (ctx.task["objective_id"],))
+    section = writer.write_section(ctx.svc, ctx.run["id"], objective, ctx.limits, cancelled=ctx.cancelled,
+                                   task_id=ctx.task["id"])
+    ctx.event("section_drafted", objective_id=objective["id"], paragraphs=len(section["paragraphs"]),
+              removed_by_audit=len(section["audit"]["removed"]), assembly=section["audit"]["assembly"])
+    return {"section_id": objective["id"], "objective_id": objective["id"], "title": objective["question"], **section}
+
+
+def build_limitations(svc, run_id: str, stop_reason: str, request: RunRequest) -> list[str]:
+    db = svc.db
+    out = []
+    reasons = {"max_rounds": "The round limit was reached with open gaps.",
+               "no_progress": "Further searching stopped yielding new supported claims.",
+               "no_new_queries": "No materially new queries could be formed.",
+               "no_search_available": "No search provider was available.",
+               "local_corpus_exhausted": "Only the selected local collections were searched.",
+               "cancelled_by_user": "The run was cancelled before completion."}
+    if stop_reason.startswith("budget_"):
+        out.append(f"The {stop_reason[7:].replace('_', ' ')} budget was exhausted.")
+    elif stop_reason in reasons:
+        out.append(reasons[stop_reason])
+    for objective in db.all("SELECT question,status,coverage FROM objectives WHERE run_id=? AND status!='covered' ORDER BY ord", (run_id,)):
+        gaps = ", ".join(json.loads(objective["coverage"] or "{}").get("gaps", [])) or "not assessed"
+        out.append(f"{objective['question']} — {objective['status']} ({gaps}).")
+    fetched = {r["fetch_status"]: r["n"] for r in db.all(
+        "SELECT fetch_status,COUNT(DISTINCT candidate_key) AS n FROM search_results WHERE run_id=? GROUP BY fetch_status", (run_id,))}
+    if fetched.get("failed"):
+        out.append(f"{fetched['failed']} discovered source(s) could not be retrieved and were not used.")
+    if fetched.get("abstract_only"):
+        out.append(f"{fetched['abstract_only']} source(s) were available as abstract only.")
+    failed_providers = set()
+    for row in db.all("SELECT providers FROM queries WHERE run_id=?", (run_id,)):
+        for name, info in json.loads(row["providers"] or "{}").items():
+            if info["status"] not in ("ok", "cached"):
+                failed_providers.add(f"{name} ({info['status']}{', resets ' + info['reset_at'] if info.get('reset_at') else ''})")
+    if failed_providers:
+        out.append("Some searches failed: " + ", ".join(sorted(failed_providers)) + ".")
+    if svc.retriever.status()["degraded"]:
+        out.append("Retrieval was lexical only (no local embedding model), so relevant passages may have been missed.")
+    return out
+
+
+def assemble(svc, run: dict, sections: list[dict], stop_reason: str, *, cancelled_run: bool = False) -> dict:
+    run_id = run["id"]
+    request = RunRequest.model_validate(json.loads(run["request"]))
+    coverage = svc.ledger.coverage(run_id, run["mode"])
+    removed = sum(len(s.get("audit", {}).get("removed", [])) for s in sections)
+    deterministic = any(s.get("audit", {}).get("assembly") == "deterministic" for s in sections)
+    disputed = svc.db.scalar("SELECT COUNT(*) FROM claims WHERE run_id=? AND status='disputed' AND importance=3", (run_id,))
+    critical_open = [o for o in coverage if o["importance"] == 3 and o["status"] != "covered"]
+    if cancelled_run:
+        status = "cancelled_with_results"
+    elif removed or disputed:
+        status = "needs_review"
+    elif critical_open or deterministic or any(o["status"] in ("unanswered",) for o in coverage) or stop_reason != "coverage_met":
+        status = "partial"
+    else:
+        status = "complete_under_rubric"
+    parts = [report.key_findings(svc, run_id)] + [s for s in sections if s.get("paragraphs") or s.get("limitations")]
+    conflicts = report.disputes_section(svc, run_id)
+    if conflicts:
+        parts.append(conflicts)
+    audit = {"paragraphs_removed": removed, "critical_objectives_open": len(critical_open),
+             "disputed_critical_claims": disputed, "stop_reason": stop_reason,
+             "queries": svc.db.scalar("SELECT COUNT(*) FROM queries WHERE run_id=?", (run_id,)),
+             "sources_screened": svc.db.scalar("SELECT COUNT(DISTINCT candidate_key) FROM search_results WHERE run_id=?", (run_id,)),
+             "sources_retrieved": svc.db.scalar("SELECT COUNT(*) FROM run_sources WHERE run_id=?", (run_id,)),
+             "rounds": run["round"] + 1, "fixture_data": bool(run["fixture"]), "template": request.template}
+    result = report.publish(svc, run_id, parts, status=status,
+                            limitations=build_limitations(svc, run_id, stop_reason, request), audit=audit)
+    record_relations(svc, run_id)
+    return result
+
+
+def record_relations(svc, run_id: str) -> None:
+    db = svc.db
+    rows = db.all("SELECT c.id AS claim_id,e.id AS evidence_id,e.relation,s.id AS source_id,s.doi,v.published_at FROM claims c "
+                  "JOIN evidence e ON e.claim_id=c.id JOIN source_versions v ON v.id=e.source_version_id "
+                  "JOIN sources s ON s.id=v.source_id WHERE c.run_id=?", (run_id,))
+    with db.tx():
+        for row in rows:
+            if row["relation"] in ("supports", "partial", "contradicts"):
+                db.insert("relations", {"src": row["claim_id"], "rel": "contradicted_by" if row["relation"] == "contradicts" else "supported_by",
+                                        "dst": row["source_id"], "evidence_id": row["evidence_id"], "observed_at": now(),
+                                        "valid_as_of": row["published_at"]}, ignore=True)
+        for row in db.all("SELECT claim_a,claim_b,kind FROM conflicts WHERE run_id=?", (run_id,)):
+            db.insert("relations", {"src": row["claim_a"], "rel": "conflicts_with" if row["kind"] == "conflict" else "refines",
+                                    "dst": row["claim_b"], "observed_at": now()}, ignore=True)
+
+
+def publish(ctx: Context) -> dict:
+    sections = [json.loads(r["result"]) for r in ctx.db.all(
+        "SELECT t.result FROM tasks t JOIN objectives o ON o.id=t.objective_id WHERE t.run_id=? AND t.kind='synthesize' "
+        "AND t.status='done' AND t.round=? ORDER BY o.ord", (ctx.run["id"], ctx.task["round"]))]
+    existing = ctx.db.one("SELECT 1 FROM report_versions v JOIN reports r ON r.id=v.report_id WHERE r.run_id=? AND v.note=?",
+                          (ctx.run["id"], ctx.task["id"]))
+    if existing:
+        return {"already_published": True}
+    with ctx.db.tx():
+        result = assemble(ctx.svc, ctx.run, sections, ctx.run["stop_reason"] or "coverage_met")
+        ctx.db.run("UPDATE report_versions SET note=? WHERE report_id=? AND version=?",
+                   (ctx.task["id"], result["report_id"], result["version"]))
+    ctx.event("report_ready", **result)
+    return result
+
+
+def revise(ctx: Context) -> dict:
+    payload = ctx.task["payload"]
+    current = report.load(ctx.svc, payload["report_id"])
+    target = next((s for s in current["sections"] if s["section_id"] == payload["section_id"]), None)
+    if target is None or not target.get("objective_id"):
+        raise ValueError("only objective sections can be regenerated")
+    objective = ctx.db.one("SELECT * FROM objectives WHERE id=?", (target["objective_id"],))
+    ctx.db.run("DELETE FROM section_drafts WHERE run_id=? AND section_id=?", (ctx.run["id"], objective["id"]))
+    fresh = writer.write_section(ctx.svc, ctx.run["id"], objective, ctx.limits, cancelled=ctx.cancelled,
+                                 task_id=ctx.task["id"], instruction=payload.get("instruction", ""))
+    sections = []
+    for section in current["sections"]:
+        if section["section_id"] == objective["id"]:
+            sections.append({**section, **fresh})
+        elif section["section_id"] == "key_findings":
+            sections.append(report.key_findings(ctx.svc, ctx.run["id"]))
+        else:
+            sections.append(section)
+    status = "needs_review" if fresh["audit"]["removed"] else current["status"]
+    result = report.publish(ctx.svc, ctx.run["id"], sections, status=status, limitations=current["limitations"],
+                            audit={**current["audit"], "revised_section": objective["id"]}, note=ctx.task["id"])
+    ctx.event("report_revised", **result)
+    return result
+
+
+HANDLERS = {"plan": plan, "search": search, "fetch": fetch, "extract": extract, "verify": verify, "assess": assess,
+            "synthesize": synthesize, "publish": publish, "revise": revise}

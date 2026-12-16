@@ -1,0 +1,74 @@
+# Operations
+
+## Configuration
+
+Lowest to highest precedence: built-in defaults, `agentic.toml` (copy `agentic.example.toml`), `AR_*`
+environment variables, then changes saved in the Settings screen (versioned in the database; only edited keys
+are stored). Network binding, TLS and remote-endpoint trust can only be set in the file.
+
+Keys go in the environment or `data/secrets.env` (see `.env.example`). They are never shown in the UI.
+
+## Dual GPU Studio
+
+The app is a client of an already running Studio service; it does not start, stop or configure it.
+
+1. Start Studio the way you normally do (its `launch_service.py --start --config <your toml>`).
+2. Load the models you want, or let Studio load them on demand.
+3. In **Models & GPU**, check both roles show `ok`, then press **Test roles**.
+
+Roles: `fast` (extraction, triage, follow-up) and `reasoning` (planning, important verification, synthesis).
+Blank aliases are filled from the models Studio reports as loaded, by size. Set aliases in Settings or per run.
+The app unloads only models that its own requests caused to load. Requests turn model thinking off and ask Studio
+not to archive prompts. If Studio is unreachable a run pauses at planning without using up its retries; resume it
+when Studio is back. There is no fallback to any other model server.
+
+## Search providers
+
+General web search needs a SearXNG instance with the JSON format enabled (`deploy/compose.yml`). Without it,
+runs use the scholarly and code APIs only. Enable, disable, cap and test providers in Settings. Paid plans are
+not supported. See `providers.md`.
+
+## Retrieval models
+
+Without local models retrieval is lexical (BM25) and the UI says `degraded`. For dense retrieval and reranking:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\bootstrap.py --download-models
+```
+
+This downloads several GB (BGE-M3 and its reranker). Then set the two model names in Settings. Models load with
+`local_files_only`, so nothing is fetched at run time. This path has not been exercised with real weights.
+
+## Running
+
+`python scripts/serve.py` starts the API and one worker. `--no-worker` runs the API only; start the worker with
+`python -m app.worker` from `backend/`. Ubuntu service file: `deploy/systemd/`. Watchlists run only while the
+worker is running.
+
+## Health and troubleshooting
+
+- `python scripts/doctor.py` — local checks, no research requests.
+- `GET /healthz` — liveness. **Overview** and **Models & GPU** show component state, queue and provider errors.
+- Run paused, reason plan review: approve the plan on its page.
+- Run paused, model unavailable: start Studio, then Resume.
+- Run partial: read “Limitations and gaps” in the report; raise the budget and rerun if needed.
+- Task failed: **Retry** rewinds to the failed stage and keeps completed work.
+
+## Backup and restore
+
+```powershell
+.\.venv\Scripts\python.exe scripts\backup.py D:\backups
+```
+
+```powershell
+.\.venv\Scripts\python.exe scripts\restore.py D:\backups\agentic-<timestamp> --replace
+```
+
+Backup is safe while the app runs; stop the app before restoring. Every file is checksum-verified before anything
+is written, and `--replace` renames the old data folder aside instead of deleting it. Tokens and keys are not
+included.
+
+## Upgrades
+
+The database is migrated on start. Back up first. Prompt, parser, chunker and ranking versions are part of cache
+keys, so upgrades do not reuse stale derived results.

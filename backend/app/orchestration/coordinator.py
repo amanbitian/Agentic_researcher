@@ -1,0 +1,229 @@
+"""The bounded state machine: when a run has no open task, enqueue the next stage.
+plan -> search -> fetch -> extract -> verify -> assess -> (search ...) -> synthesize -> publish"""
+from __future__ import annotations
+
+import json
+
+from app.db.database import dumps, new_id, now
+from app.observability.events import emit
+from app.orchestration import queue
+from app.orchestration.budgets import Budget, limits_for
+from app.orchestration.runs import RunRequest, current_plan, set_status
+from app.orchestration.stages import assemble, eligible_adapters
+from app.retrieval.service import terms
+
+RESEARCH_KINDS = ("search", "fetch", "extract", "verify", "assess")
+
+
+def run_limits(run: dict) -> dict:
+    return limits_for(run["mode"], json.loads(run["request"]).get("budgets"))
+
+
+def is_duplicate_query(text: str, existing: list[str]) -> bool:
+    new = set(terms(text))
+    if not new:
+        return True
+    return any(len(new & set(terms(old))) / len(new | set(terms(old))) >= 0.8 for old in existing)
+
+
+def add_queries(svc, run: dict, queries: list[dict], round_: int, cap: int) -> int:
+    existing = [r["text"] for r in svc.db.all("SELECT text FROM queries WHERE run_id=?", (run["id"],))]
+    added = 0
+    for query in queries:
+        if added >= cap:
+            break
+        if is_duplicate_query(query["text"], existing):
+            continue
+        query_id = new_id("q")
+        svc.db.insert("queries", {"id": query_id, "run_id": run["id"], "objective_id": query.get("objective_id"),
+                                  "round": round_, "text": query["text"][:300], "intent": query["intent"],
+                                  "norm": " ".join(terms(query["text"])), "status": "pending", "created_at": now()})
+        queue.enqueue(svc.db, run["id"], "search", [query_id], {"query_id": query_id}, round_=round_,
+                      objective_id=query.get("objective_id"))
+        existing.append(query["text"])
+        added += 1
+    return added
+
+
+def _objectives(svc, run_id: str) -> list[dict]:
+    return svc.db.all("SELECT * FROM objectives WHERE run_id=? ORDER BY importance DESC, ord", (run_id,))
+
+
+def _start_search(svc, run: dict, limits: dict) -> int:
+    saved = current_plan(svc, run["id"])["plan"]
+    objectives = svc.db.all("SELECT * FROM objectives WHERE run_id=? ORDER BY ord", (run["id"],))
+    lists = [[{**q, "objective_id": o["id"]} for q in saved["objectives"][i]["queries"]] for i, o in enumerate(objectives)]
+    # Round-robin so a tight query budget still reaches every objective.
+    queries = [items[depth] for depth in range(6) for items in lists if depth < len(items)]
+    budget = Budget(svc.db, run["id"], limits)
+    share = 1.0 if limits["rounds"] <= 1 else 0.65
+    cap = max(min(len(lists), int(budget.remaining("queries"))), int(budget.remaining("queries") * share))
+    return add_queries(svc, run, queries, run["round"], cap)
+
+
+def _start_fetch(svc, run: dict, limits: dict) -> int:
+    rows = svc.db.all(
+        "SELECT r.candidate_key,q.objective_id,SUM(1.0/(60+r.rank)) AS score,MAX(q.intent='primary') AS prim,"
+        "COUNT(DISTINCT r.provider) AS providers FROM search_results r JOIN queries q ON q.id=r.query_id "
+        "WHERE r.run_id=? AND r.fetch_status='discovered' GROUP BY r.candidate_key,q.objective_id", (run["id"],))
+    done = {json.loads(r["payload"]).get("candidate_key") for r in
+            svc.db.all("SELECT payload FROM tasks WHERE run_id=? AND kind='fetch'", (run["id"],))}
+    by_objective: dict[str, list] = {}
+    for row in sorted(rows, key=lambda r: (-(r["score"] * (1 + 0.15 * r["prim"] + 0.1 * (r["providers"] - 1))), r["candidate_key"])):
+        if row["candidate_key"] not in done:
+            by_objective.setdefault(row["objective_id"], []).append(row["candidate_key"])
+    remaining = int(Budget(svc.db, run["id"], limits).remaining("sources"))
+    rounds_left = max(1, int(limits["rounds"]) - run["round"])
+    cap = remaining if rounds_left == 1 else max(1, int(remaining * (0.6 if run["round"] == 0 else 0.5)))
+    chosen: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    depth = 0
+    while len(chosen) < cap and any(depth < len(v) for v in by_objective.values()):
+        for objective, keys in by_objective.items():
+            if depth < len(keys) and keys[depth] not in seen and len(chosen) < cap:
+                seen.add(keys[depth])
+                chosen.append((keys[depth], objective))
+        depth += 1
+    for order, (key, objective) in enumerate(chosen):
+        queue.enqueue(svc.db, run["id"], "fetch", [key], {"candidate_key": key}, round_=run["round"],
+                      objective_id=objective, priority=40 + min(order, 9))
+    return len(chosen)
+
+
+def _per_objective(svc, run: dict, kind: str) -> int:
+    count = 0
+    for objective in _objectives(svc, run["id"]):
+        if kind == "verify" and not svc.db.one("SELECT 1 FROM claims WHERE objective_id=? AND status='unverified'", (objective["id"],)):
+            continue
+        count += queue.enqueue(svc.db, run["id"], kind, [run["round"], objective["id"]], {}, round_=run["round"],
+                               objective_id=objective["id"])
+    return count
+
+
+def _set_stage(svc, run: dict, stage: str) -> None:
+    run["stage"] = stage
+    svc.db.run("UPDATE runs SET stage=?,updated_at=? WHERE id=?", (stage, now(), run["id"]))
+    emit(svc.db, run["id"], "stage", stage=stage, round=run["round"] + 1)
+
+
+def stop_research(svc, run_id: str, reason: str) -> None:
+    """A hard budget stop: drop remaining research work so synthesis can report honestly."""
+    with svc.db.tx():
+        marks = ",".join("?" for _ in RESEARCH_KINDS)
+        svc.db.run(f"UPDATE tasks SET status='cancelled',updated_at=? WHERE run_id=? AND status='pending' AND kind IN ({marks})",
+                   (now(), run_id, *RESEARCH_KINDS))
+        svc.db.run("UPDATE runs SET stop_reason=COALESCE(stop_reason,?) WHERE id=?", (reason, run_id))
+    emit(svc.db, run_id, "budget_stop", reason=reason)
+
+
+def advance(svc, run_id: str) -> None:
+    """Idempotent. Runs inside one write transaction with no I/O outside SQLite."""
+    with svc.db.tx():
+        run = svc.db.one("SELECT * FROM runs WHERE id=?", (run_id,))
+        if not run or run["status"] not in queue.ACTIVE_RUN or queue.open_tasks(svc.db, run_id):
+            return
+        limits = run_limits(run)
+        request = RunRequest.model_validate(json.loads(run["request"]))
+        if run["stage"] == "plan":
+            if not current_plan(svc, run_id):
+                failed = svc.db.one("SELECT error FROM tasks WHERE run_id=? AND kind='plan' AND status!='done'", (run_id,))
+                set_status(svc, run_id, "failed", reason="planning_failed", error=(failed or {}).get("error") or "no plan produced")
+                return
+            if request.review_plan and not svc.db.one("SELECT 1 FROM events WHERE run_id=? AND type='plan_review'", (run_id,)):
+                emit(svc.db, run_id, "plan_review")
+                set_status(svc, run_id, "paused", reason="plan_review")
+                return
+        for _ in range(12):  # skip stages that have nothing to do
+            stage = run["stage"]
+            stopped = bool(run["stop_reason"])
+            if stage in ("plan", "assess") and not stopped:
+                if stage == "assess":
+                    result = svc.db.one("SELECT result FROM tasks WHERE run_id=? AND kind='assess' AND round=? AND status='done'",
+                                        (run_id, run["round"]))
+                    outcome = json.loads(result["result"]) if result else {"stop": "assessment_failed", "queries": []}
+                    if outcome["stop"]:
+                        svc.db.run("UPDATE runs SET stop_reason=? WHERE id=?", (outcome["stop"], run_id))
+                        run["stop_reason"] = outcome["stop"]
+                        continue
+                    run["round"] += 1
+                    svc.db.run("UPDATE runs SET round=? WHERE id=?", (run["round"], run_id))
+                    cap = max(1, int(Budget(svc.db, run_id, limits).remaining("queries") / max(1, limits["rounds"] - run["round"])))
+                    _set_stage(svc, run, "search")
+                    if add_queries(svc, run, outcome["queries"], run["round"], cap):
+                        return
+                    svc.db.run("UPDATE runs SET stop_reason='no_new_queries' WHERE id=?", (run_id,))
+                    run["stop_reason"] = "no_new_queries"
+                    continue
+                if request.scope != "local":
+                    if not any(eligible_adapters(svc, i) for i in ("overview", "primary")):
+                        set_status(svc, run_id, "paused", reason="no_search_available",
+                                   error="No search provider is enabled and available. Check Settings, then resume.")
+                        return
+                    _set_stage(svc, run, "search")
+                    if _start_search(svc, run, limits):
+                        return
+                    continue
+                _set_stage(svc, run, "fetch")
+                continue
+            if stage == "search" and not stopped:
+                _set_stage(svc, run, "fetch")
+                if _start_fetch(svc, run, limits):
+                    return
+                continue
+            if stage == "fetch" and not stopped:
+                _set_stage(svc, run, "extract")
+                if _per_objective(svc, run, "extract"):
+                    return
+                continue
+            if stage == "extract" and not stopped:
+                _set_stage(svc, run, "verify")
+                if _per_objective(svc, run, "verify"):
+                    return
+                continue
+            if stage == "verify" and not stopped:
+                _set_stage(svc, run, "assess")
+                if queue.enqueue(svc.db, run_id, "assess", [run["round"]], {}, round_=run["round"]):
+                    return
+                continue
+            if stage not in ("synthesize", "publish", "done"):
+                # Claims gathered before a hard stop must still be judged as they stand.
+                svc.ledger.coverage(run_id, run["mode"])
+                _set_stage(svc, run, "synthesize")
+                if _per_objective(svc, run, "synthesize"):
+                    return
+                continue
+            if stage == "synthesize":
+                _set_stage(svc, run, "publish")
+                if queue.enqueue(svc.db, run_id, "publish", [run["round"]], {}, round_=run["round"]):
+                    return
+                continue
+            break
+        report_row = svc.db.one("SELECT v.status FROM report_versions v JOIN reports r ON r.id=v.report_id "
+                                "WHERE r.run_id=? ORDER BY v.version DESC LIMIT 1", (run_id,))
+        if report_row is None:
+            set_status(svc, run_id, "failed", reason=run["stop_reason"] or "no_report", error="no report could be published")
+            return
+        _set_stage(svc, run, "done")
+        set_status(svc, run_id, "completed" if report_row["status"] == "complete_under_rubric" else "partial",
+                   reason=run["stop_reason"] or "coverage_met")
+
+
+def finalize_cancel(svc, run_id: str) -> None:
+    """Once nothing is in flight, keep whatever was verified as a clearly labelled report."""
+    with svc.db.tx():
+        run = svc.db.one("SELECT * FROM runs WHERE id=?", (run_id,))
+        if not run or run["status"] != "cancelling":
+            return
+        if svc.db.scalar("SELECT COUNT(*) FROM tasks WHERE run_id=? AND status='leased'", (run_id,)):
+            return
+        queue.cancel_pending(svc.db, run_id)
+        if svc.db.scalar("SELECT COUNT(*) FROM claims WHERE run_id=? AND status IN ('supported','partially_supported','disputed')", (run_id,)):
+            from app.synthesis import writer
+
+            sections = []
+            for objective in svc.db.all("SELECT * FROM objectives WHERE run_id=? ORDER BY ord", (run_id,)):
+                body = writer.write_section(svc, run_id, objective, run_limits(run), cancelled=lambda: False, use_model=False)
+                sections.append({"section_id": objective["id"], "objective_id": objective["id"],
+                                 "title": objective["question"], **body})
+            assemble(svc, run, sections, "cancelled_by_user", cancelled_run=True)
+        set_status(svc, run_id, "cancelled", reason="cancelled_by_user")

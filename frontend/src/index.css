@@ -1,0 +1,36 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink-950: #0d1012;
+  --color-ink-900: #131719;
+  --color-ink-850: #181d20;
+  --color-ink-800: #1f2529;
+  --color-ink-700: #2c343a;
+  --color-ink-600: #414b52;
+  --color-mute: #9aa7ae;
+  --color-text: #e3e9ec;
+  --color-teal: #2dd4bf;
+  --color-teal-dim: #0f766e;
+  --color-warn: #fbbf24;
+  --color-bad: #f87171;
+  --color-good: #4ade80;
+}
+
+html, body, #root { height: 100%; }
+body { background: var(--color-ink-950); color: var(--color-text); font-family: system-ui, "Segoe UI", sans-serif; }
+:focus-visible { outline: 2px solid var(--color-teal); outline-offset: 2px; }
+@layer base {
+  a { color: var(--color-teal); text-decoration: underline; text-underline-offset: 2px; }
+  mark { background: rgb(45 212 191 / 0.25); color: inherit; padding: 0 2px; border-radius: 3px; }
+}
+
+@layer components {
+  .field { @apply w-full rounded-md border border-ink-600 bg-ink-900 px-3 py-2 text-sm text-text placeholder:text-mute disabled:opacity-50; }
+  .label { @apply mb-1 block text-xs font-medium text-mute; }
+  .btn { @apply no-underline inline-flex cursor-pointer items-center gap-2 rounded-md border border-ink-600 bg-ink-800 px-3 py-1.5 text-sm font-medium hover:bg-ink-700 disabled:cursor-not-allowed disabled:opacity-45; }
+  .btn-primary { @apply border-teal-dim bg-teal-dim text-white hover:bg-teal-700; }
+  .btn-danger { @apply border-red-900 text-bad; }
+  .card { @apply rounded-lg border border-ink-700 bg-ink-850 p-4; }
+  .th { @apply px-3 py-2 text-left text-xs font-medium text-mute; }
+  .td { @apply border-t border-ink-700 px-3 py-2 align-top text-sm; }
+}

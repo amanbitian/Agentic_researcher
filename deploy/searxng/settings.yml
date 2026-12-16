@@ -1,0 +1,8 @@
+# Minimal override: the app needs the JSON format, which is off by default.
+use_default_settings: true
+server:
+  limiter: false   # loopback-only instance for a single local user
+search:
+  formats:
+    - html
+    - json

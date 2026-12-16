@@ -1,0 +1,13 @@
+# Self-hosted SearXNG for general web discovery, bound to loopback only.
+#   SEARXNG_TAG=<a release tag you have reviewed> SEARXNG_SECRET=<random string> docker compose up -d
+# The tag is deliberately required: pin it, do not track "latest".
+services:
+  searxng:
+    image: searxng/searxng:${SEARXNG_TAG:?set SEARXNG_TAG to a reviewed release tag}
+    ports:
+      - "127.0.0.1:8888:8080"
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?set SEARXNG_SECRET to a random string}
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    restart: unless-stopped
