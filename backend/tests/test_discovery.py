@@ -102,3 +102,18 @@ def test_a_search_whose_engines_all_refused_is_a_failure(tmp_path):
                 assert len(adapter.search("anything", 5)) == expected
         finally:
             service.db.close()
+
+
+def test_an_empty_search_answer_is_not_saved(svc):
+    from types import SimpleNamespace
+
+    from app.orchestration.stages import _provider_search
+    from app.providers.base import Record
+
+    answers = [[], [Record("searxng", "q", 1, url="https://example.com/a")]]
+    adapter = SimpleNamespace(name="searxng", config=SimpleNamespace(base_url="x"),
+                              search=lambda query, limit: answers.pop(0))
+    ctx = SimpleNamespace(db=svc.db, cancelled=lambda: False)
+    assert _provider_search(ctx, adapter, "claude project")[1]["count"] == 0
+    assert _provider_search(ctx, adapter, "claude project")[1] == {"status": "ok", "count": 1}
+    assert _provider_search(ctx, adapter, "claude project")[1]["status"] == "cached"

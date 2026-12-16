@@ -127,7 +127,8 @@ def _provider_search(ctx: Context, adapter, query: str, *, limit: int = 8, page:
                 continue
             return adapter.name, {"status": exc.kind, "error": str(exc)[:200], "attempts": attempt,
                                   "reset_at": exc.reset_at or None}, []
-    cache_put(ctx.db, key, "search", "public", [r.as_dict() for r in records], SEARCH_TTL)
+    if records:  # an empty answer is often a passing refusal; saving it would repeat the miss for every later run
+        cache_put(ctx.db, key, "search", "public", [r.as_dict() for r in records], SEARCH_TTL)
     return adapter.name, {"status": "ok", "count": len(records)}, records
 
 
