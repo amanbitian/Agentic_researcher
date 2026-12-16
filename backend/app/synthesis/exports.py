@@ -29,13 +29,21 @@ def blocks(data: dict) -> list[tuple[str, str]]:
     for section in data["sections"]:
         out.append(("h2", section["title"]))
         for paragraph in section["paragraphs"]:
-            marks = "".join(f"[{n}]" for n in sorted({c["number"] for c in paragraph.get("citations", [])}))
+            cited = paragraph.get("citations", [])
+            against = sorted({c["number"] for c in cited if c["relation"] == "contradicts"})
+            marks = "".join(f"[{n}]" for n in sorted({c["number"] for c in cited if c["relation"] != "contradicts"}))
+            if against:
+                marks += f" (contradicted by {''.join(f'[{n}]' for n in against)})"
             out.append(("p", f"{KIND_LABEL[paragraph['kind']]}{paragraph['text']} {marks}".strip()))
         if section.get("objective_id") and section.get("limitations"):
             out.append(("note", "Not settled by the evidence used for this section:"))
         out += [("li", item) for item in section.get("limitations", [])]
     out.append(("h2", "Limitations and gaps"))
     out += [("li", item) for item in data["limitations"]] or [("p", "None recorded.")]
+    audit = data["audit"]
+    if "sources_discovered" in audit:
+        out.append(("note", f"Sources: {audit['sources_discovered']} discovered, {audit['sources_screened']} screened, "
+                            f"{audit['sources_retrieved']} retrieved, {audit['sources_cited']} cited."))
     out.append(("h2", "References"))
     for ref in data["references"]:
         link = f"https://doi.org/{ref['doi']}" if ref["doi"] else (ref["final_url"] or ref["url"] or "local file")
@@ -49,6 +57,8 @@ def blocks(data: dict) -> list[tuple[str, str]]:
                            f"{'; ' + ', '.join(flags) if flags else ''}. {link}"))
         for quote in list({(q["start"], q["end"]): q for q in ref["quotes"]}.values())[:4]:  # two claims can share a quote
             where = f"p. {quote['page']}" if quote["page"] else (quote["section"] or f"chars {quote['start']}-{quote['end']}")
+            if quote["relation"] == "contradicts":
+                where = f"contradicts the claim; {where}"
             out.append(("quote", f"\u201c{quote['quote'][:400]}\u201d ({where})"))
     return out
 

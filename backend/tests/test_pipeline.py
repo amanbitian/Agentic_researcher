@@ -268,4 +268,4 @@ def test_a_question_with_no_claims_of_its_own_is_answered_from_related_ones(svc,
                                    cancelled=lambda: False)
 
     assert any(target["id"] in p["claim_ids"] for p in section["paragraphs"])
-    assert b"Filed under other questions" in hooks.requests[-1].content
+    assert any(b"Filed under other questions" in r.content for r in hooks.requests)

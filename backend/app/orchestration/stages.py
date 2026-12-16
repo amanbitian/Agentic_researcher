@@ -479,7 +479,7 @@ def extract(ctx: Context) -> dict:
     if not passages:
         return {"passages": [], "claims": 0, "mode": found["mode"]}
 
-    capacity = min(ctx.svc.gateway.capacity("fast", 2200) - 700, 6000)
+    capacity = min(ctx.svc.gateway.capacity("fast", 2200, ctx.request.role_aliases) - 700, 6000)
     batches: list[list[dict]] = [[]]
     size = 0
     for passage in passages:
@@ -542,7 +542,7 @@ def _context_window(text: str, evidence: dict, radius: int = 800) -> str:
 
 def _verdicts(ctx: Context, tier: str, header: str, flat: list) -> dict[int, tuple]:
     """Ask one model about each (claim, evidence, window, terms) item. Returns index -> (verdict, alias)."""
-    capacity = min(ctx.svc.gateway.capacity(tier, 1800) - 600, 6000)
+    capacity = min(ctx.svc.gateway.capacity(tier, 1800, ctx.request.role_aliases) - 600, 6000)
     out: dict[int, tuple] = {}
     index = 0
     while index < len(flat):
@@ -825,7 +825,7 @@ def assess(ctx: Context) -> dict:
 def synthesize(ctx: Context) -> dict:
     objective = ctx.db.one("SELECT * FROM objectives WHERE id=?", (ctx.task["objective_id"],))
     section = writer.write_section(ctx.svc, ctx.run["id"], objective, ctx.limits, cancelled=ctx.cancelled,
-                                   task_id=ctx.task["id"])
+                                   task_id=ctx.task["id"], role_aliases=ctx.request.role_aliases)
     ctx.event("section_drafted", objective_id=objective["id"], paragraphs=len(section["paragraphs"]),
               removed_by_audit=len(section["audit"]["removed"]), assembly=section["audit"]["assembly"])
     return {"section_id": objective["id"], "objective_id": objective["id"], "title": objective["question"], **section}
@@ -861,6 +861,9 @@ def build_limitations(svc, run_id: str, stop_reason: str, request: RunRequest) -
                 failed_providers.add(f"{name} ({info['status']}{', resets ' + info['reset_at'] if info.get('reset_at') else ''})")
     if failed_providers:
         out.append("Some searches failed: " + ", ".join(sorted(failed_providers)) + ".")
+    if subject := personal_subject(request.goal):
+        out.insert(0, f"This research cannot see your own {subject}. It reports only what is publicly documented; "
+                      "whether that applies to yours has to be checked there.")
     if svc.retriever.status()["degraded"]:
         out.append("Retrieval was lexical only (no local embedding model), so relevant passages may have been missed.")
     return out
@@ -957,8 +960,10 @@ def publish(ctx: Context) -> dict:
                           (ctx.run["id"], ctx.task["id"]))
     if existing:
         return {"already_published": True}
+    answer = writer.write_answer(ctx.svc, ctx.run["id"], ctx.request.goal, ctx.limits, cancelled=ctx.cancelled,
+                                 task_id=ctx.task["id"], role_aliases=ctx.request.role_aliases)
     with ctx.db.tx():
-        result = assemble(ctx.svc, ctx.run, sections, ctx.run["stop_reason"] or "coverage_met")
+        result = assemble(ctx.svc, ctx.run, sections, ctx.run["stop_reason"] or "coverage_met", answer=answer)
         ctx.db.run("UPDATE report_versions SET note=? WHERE report_id=? AND version=?",
                    (ctx.task["id"], result["report_id"], result["version"]))
     ctx.event("report_ready", **result)
@@ -986,6 +991,7 @@ def revise(ctx: Context) -> dict:
     objective = ctx.db.one("SELECT * FROM objectives WHERE id=?", (target["objective_id"],))
     ctx.db.run("DELETE FROM section_drafts WHERE run_id=? AND section_id=?", (ctx.run["id"], objective["id"]))
     fresh = writer.write_section(ctx.svc, ctx.run["id"], objective, ctx.limits, cancelled=ctx.cancelled,
+                                 role_aliases=ctx.request.role_aliases,
                                  task_id=ctx.task["id"], instruction=payload.get("instruction", ""))
     sections = []
     for section in current["sections"]:

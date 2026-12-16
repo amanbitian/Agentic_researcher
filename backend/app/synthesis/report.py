@@ -53,23 +53,20 @@ def publish(svc, run_id: str, sections: list[dict], *, status: str, limitations:
 
 
 def key_findings(svc, run_id: str) -> dict[str, Any]:
-    """Deterministic summary: the best-supported claim(s) per objective, verbatim."""
+    """Deterministic summary: the best claims overall, at most two per objective, verbatim."""
+    from app.synthesis.writer import ranked_findings
+
     paragraphs = []
     seen: dict[str, dict] = {}  # the same finding can answer two objectives; state it once
-    for objective in svc.db.all("SELECT * FROM objectives WHERE run_id=? ORDER BY importance DESC, ord", (run_id,)):
-        claims = svc.db.all(
-            "SELECT c.id,c.proposition,c.status,(SELECT COUNT(DISTINCT s.family_id) FROM evidence e "
-            "JOIN source_versions v ON v.id=e.source_version_id JOIN sources s ON s.id=v.source_id "
-            "WHERE e.claim_id=c.id) AS families FROM claims c WHERE c.run_id=? AND c.objective_id=? AND "
-            "c.status IN ('supported','human_reviewed') ORDER BY families DESC, c.importance DESC, c.id LIMIT 2",
-            (run_id, objective["id"]))
-        for claim in claims:
-            key = " ".join(claim["proposition"].casefold().split())
-            if key in seen:
-                seen[key]["claim_ids"].append(claim["id"])
-            else:
-                seen[key] = {"text": claim["proposition"], "claim_ids": [claim["id"]], "kind": "observation"}
-                paragraphs.append(seen[key])
+    taken: dict[str, int] = {}
+    for claim in ranked_findings(svc, run_id, 40):
+        key = " ".join(claim["proposition"].casefold().split())
+        if key in seen:
+            seen[key]["claim_ids"].append(claim["id"])
+        elif taken.get(claim["objective_id"], 0) < 2 and len(paragraphs) < 10:
+            taken[claim["objective_id"]] = taken.get(claim["objective_id"], 0) + 1
+            seen[key] = {"text": claim["proposition"], "claim_ids": [claim["id"]], "kind": "observation"}
+            paragraphs.append(seen[key])
     return {"section_id": "key_findings", "title": "Key findings", "paragraphs": paragraphs,
             "limitations": [] if paragraphs else ["No claim reached the supported threshold."], "input_hash": "auto"}
 

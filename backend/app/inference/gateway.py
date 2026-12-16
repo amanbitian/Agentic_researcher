@@ -220,9 +220,9 @@ class InferenceGateway:
         except InferenceError as exc:
             return {"ok": False, "error": str(exc), "kind": exc.kind}
 
-    def capacity(self, tier: str, max_output: int) -> int:
-        """Input tokens available to a prompt on this tier."""
-        info = self.aliases()[tier]
+    def capacity(self, tier: str, max_output: int, override: dict | None = None) -> int:
+        """Input tokens available to a prompt on this tier, for the models this run actually uses."""
+        info = self.aliases(override=override)[tier]
         return max(512, info["context_window"] - max_output - SAFETY_TOKENS)
 
     # ---- generation ------------------------------------------------------

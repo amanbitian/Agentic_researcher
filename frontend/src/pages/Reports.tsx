@@ -6,6 +6,17 @@ import { Card, ErrorBox, Loading, Note, Page, Status, when } from "../components
 
 const FORMATS = ["md", "html", "docx", "pdf", "json", "csv", "bib", "csl"];
 
+/** One mark per reference and role, so a source cited by several claims is listed once. */
+function citationMarks(citations: any[]): { number: number; claim_id: string; against: boolean }[] {
+  const marks = new Map<string, { number: number; claim_id: string; against: boolean }>();
+  for (const c of citations) {
+    const against = c.relation === "contradicts";
+    const key = `${c.number}:${against}`;
+    if (!marks.has(key)) marks.set(key, { number: c.number, claim_id: c.claim_id, against });
+  }
+  return [...marks.values()].sort((a, b) => Number(a.against) - Number(b.against) || a.number - b.number);
+}
+
 export default function Reports({ id }: { id: string }) {
   return id ? <Report key={id} id={id} /> : <List />;
 }
@@ -77,9 +88,10 @@ function Report({ id }: { id: string }) {
               {s.paragraphs.map((p: any, i: number) => (
                 <p key={i} className="text-sm leading-relaxed">
                   {p.kind !== "observation" && <span className="mr-1 text-xs uppercase text-warn">{p.kind}:</span>}{p.text}{" "}
-                  {[...new Map<string, any>(p.citations.map((c: any) => [`${c.number}:${c.claim_id}`, c])).entries()].map(([key, c]) => (
-                    <button key={key} className="mr-0.5 cursor-pointer align-super text-xs text-teal hover:underline"
-                      aria-label={`Open evidence for reference ${c.number}`} onClick={() => setClaim(c.claim_id)}>[{c.number}]</button>
+                  {citationMarks(p.citations).map((c) => (
+                    <button key={`${c.number}:${c.against}`} className={`mr-0.5 cursor-pointer align-super text-xs hover:underline ${c.against ? "text-bad" : "text-teal"}`}
+                      aria-label={`Open ${c.against ? "contradicting " : ""}evidence for reference ${c.number}`} onClick={() => setClaim(c.claim_id)}>
+                      {c.against ? `[against: ${c.number}]` : `[${c.number}]`}</button>
                   ))}
                 </p>
               ))}
@@ -102,7 +114,8 @@ function Report({ id }: { id: string }) {
           ))}
           <section id="sec-limitations" className="card"><h2 className="mb-2 font-semibold">Limitations and gaps</h2>
             {r.limitations.length ? <ul className="list-disc pl-5 text-sm">{r.limitations.map((l: string) => <li key={l}>{l}</li>)}</ul> : <Note>None recorded.</Note>}
-            <Note>Screened {r.audit.sources_screened} sources, retrieved {r.audit.sources_retrieved}, {r.audit.queries} queries, {r.audit.rounds} round(s).</Note>
+            <Note>{r.audit.sources_discovered === undefined ? `Screened ${r.audit.sources_screened} sources, retrieved ${r.audit.sources_retrieved}`
+              : `Sources: ${r.audit.sources_discovered} discovered, ${r.audit.sources_screened} screened, ${r.audit.sources_retrieved} retrieved, ${r.audit.sources_cited} cited`}; {r.audit.queries} queries, {r.audit.rounds} round(s).</Note>
           </section>
           <section id="sec-references" className="card"><h2 className="mb-2 font-semibold">References</h2>
             <ol className="space-y-2 text-sm">{r.references.map((ref: any) => (

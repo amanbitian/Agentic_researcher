@@ -159,7 +159,7 @@ function Detail({ id }: { id: string }) {
           <div className="overflow-x-auto" tabIndex={0}><table className="w-full">
             <thead><tr><th className="th">Query</th><th className="th">Intent</th><th className="th">Round</th><th className="th">Results</th><th className="th">Providers</th></tr></thead>
             <tbody>{queries.data.items.map((q: any) => (
-              <tr key={q.id}><td className="td">{q.text}</td><td className="td text-mute">{q.intent}</td><td className="td">{q.round + 1}</td><td className="td">{q.status === "done" ? q.result_count : "pending"}</td>
+              <tr key={q.id}><td className="td">{q.text}</td><td className="td text-mute">{q.intent}</td><td className="td">{q.round + 1}</td><td className="td">{q.status === "done" ? q.result_count : q.status === "partial" ? `${q.result_count} (some providers failed)` : q.status === "failed" ? "all providers failed" : "pending"}</td>
                 <td className="td text-xs">{Object.entries<any>(q.providers ?? {}).map(([name, p]) => (
                   <span key={name} className={`mr-2 ${["ok", "cached"].includes(p.status) ? "text-mute" : "text-warn"}`} title={p.error ?? ""}>{name}: {p.status}{p.count !== undefined && ` (${p.count})`}{p.reset_at && ` resets ${when(p.reset_at)}`}</span>
                 ))}</td></tr>

@@ -10,13 +10,19 @@ from typing import Any
 from app.db.database import dumps, now
 from app.evidence.checks import numeric_problems
 from app.evidence.ledger import ADMISSIBLE
-from app.inference.contracts import PROMPT_VERSION, WRITER, SectionDraft
+from app.evidence.quality import quality
+from app.evidence.meaning import association_problems, direction_problems, unit_problems, version_problems
+from app.inference.contracts import PROMPT_VERSION, SENTENCE_AUDIT, WRITER, SectionDraft, SentenceChecks
 from app.inference.gateway import Envelope, InferenceError, untrusted
 from app.orchestration.budgets import Budget, BudgetExhausted
 from app.retrieval.service import terms
 
 MAX_PACKET_CLAIMS = 24
 MAX_RELATED_CLAIMS = 8
+MAX_ANSWER_CLAIMS = 14
+ANSWER_INSTRUCTION = ("This is the report's direct answer. In one or two short paragraphs, answer the question "
+                      "first and plainly, then say what remains disputed or uncertain.")
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[\"'(\u201c]?[A-Z0-9])")
 
 # A writer sees only part of a run, so it cannot know that something does not exist anywhere in it.
 EVIDENCE_BASE = r"(?:evidence|material|claims|sources)"
@@ -32,8 +38,9 @@ NOTHING_DOCUMENTED = re.compile(
 
 
 def _admissible(svc, run_id: str) -> list[dict]:
-    return svc.db.all(
-        f"SELECT * FROM claims WHERE run_id=? AND status IN ({','.join('?' * len(ADMISSIBLE))}) "
+    return svc.db.all(  # answers='[]' marks a claim the verifier judged to be about something else
+        f"SELECT * FROM claims WHERE run_id=? AND COALESCE(answers,'')!='[]' "
+        f"AND status IN ({','.join('?' * len(ADMISSIBLE))}) "
         "ORDER BY (status='disputed') DESC, importance DESC, created_at, id", (run_id, *ADMISSIBLE))
 
 
@@ -45,6 +52,25 @@ def _with_evidence(svc, claims: list[dict]) -> list[dict[str, Any]]:
         if evidence:
             packet.append({**claim, "evidence": evidence})
     return packet
+
+
+def ranked_findings(svc, run_id: str, limit: int) -> list[dict]:
+    """Supported claims, most useful first: what the question needs, how much independent and reliable
+    evidence stands behind it."""
+    importance = {o["id"]: o["importance"] for o in svc.db.all("SELECT id,importance FROM objectives WHERE run_id=?", (run_id,))}
+    scored = []
+    for claim in _admissible(svc, run_id):
+        if claim["status"] not in ("supported", "human_reviewed"):
+            continue
+        evidence = [e for e in svc.ledger.evidence_for(claim["id"]) if e["relation"] in ("supports", "partial")]
+        if not evidence:
+            continue
+        trust = max(quality(e["source_type"], e["url"] or "", access_level=e["access_level"])[0] for e in evidence)
+        answered = len(json.loads(claim["answers"] or "[]"))
+        score = (importance.get(claim["objective_id"], 1) + 1.5 * min(answered, 2)
+                 + len(svc.ledger.independent_families([claim["id"]])) + 2 * trust)
+        scored.append((-score, claim["id"], claim))
+    return [claim for _, _, claim in sorted(scored)[:limit]]
 
 
 def section_packet(svc, run_id: str, objective: dict) -> list[dict[str, Any]]:
@@ -96,6 +122,61 @@ def audit_paragraph(paragraph: dict, by_id: dict[str, dict]) -> list[str]:
     return problems
 
 
+def sentence_problems(sentence: str, support: str, context: str) -> list[str]:
+    """Rules applied to every sentence of every kind: a recommendation may not smuggle in a new figure."""
+    return (numeric_problems(sentence, support) + unit_problems(sentence, support)
+            + association_problems(sentence, support) + direction_problems(sentence, support)
+            + version_problems(sentence, f"{support} {context}"))
+
+
+def _support(claims: list[dict]) -> str:
+    return ". ".join(part.rstrip(". ") for c in claims for part in (
+        c["proposition"], c["qualifiers"] or "", *[e["quote"] for e in c["evidence"]],
+        *[f"{e.get('title', '')} {e.get('url', '')}" for e in c["evidence"]]) if part.strip())
+
+
+def check_sentences(svc, envelope: Envelope, paragraphs: list[dict], by_id: dict[str, dict],
+                    context: str) -> tuple[list[dict], list[str], bool]:
+    """Drop every sentence its cited claims do not support. Returns (paragraphs, reasons, model_checked)."""
+    split = [[s for s in SENTENCE_END.split(p["text"].strip()) if s] for p in paragraphs]
+    reasons: list[str] = []
+    bad: set[tuple[int, int]] = set()
+    numbered: dict[str, tuple[int, int]] = {}
+    for i, (paragraph, sentences) in enumerate(zip(paragraphs, split)):
+        support = _support([by_id[c] for c in paragraph["claim_ids"] if c in by_id])
+        for j, sentence in enumerate(sentences):
+            if found := sentence_problems(sentence, support, context):
+                bad.add((i, j))
+                reasons += found
+            else:
+                numbered[f"T{len(numbered) + 1}"] = (i, j)
+    checked = not numbered
+    if numbered:
+        labels = {claim_id: f"C{n + 1}" for n, claim_id in enumerate(by_id)}
+        evidence = "\n".join(untrusted(labels[c], f"claim: {claim['proposition']}\nquote: {claim['evidence'][0]['quote']}")
+                             for c, claim in by_id.items())
+        listed = "\n".join(f"{key}: {split[i][j]} [cites {', '.join(labels[c] for c in paragraphs[i]['claim_ids'] if c in labels)}]"
+                           for key, (i, j) in numbered.items())
+        try:
+            result, _ = svc.gateway.complete(envelope, SENTENCE_AUDIT, f"Claims:\n{evidence}\n\nSentences:\n{listed}",
+                                             SentenceChecks)
+            verdicts = {c.sentence: c.supported for c in result.checks}
+            checked = all(key in verdicts for key in numbered)
+            for key, position in numbered.items():
+                if verdicts.get(key) is False:
+                    bad.add(position)
+                    reasons.append("a sentence is not supported by the claims it cites")
+        except (InferenceError, BudgetExhausted) as exc:
+            if getattr(exc, "kind", "") == "cancelled":
+                raise
+    out = []
+    for i, (paragraph, sentences) in enumerate(zip(paragraphs, split)):
+        kept = [s for j, s in enumerate(sentences) if (i, j) not in bad]
+        if kept:
+            out.append({**paragraph, "text": " ".join(kept)} if len(kept) < len(sentences) else paragraph)
+    return out, reasons, checked
+
+
 def strip_labels(text: str, labels: set[str]) -> str:
     """Models sometimes write the internal claim ids into the prose; citations are added by the renderer."""
     ids = "|".join(sorted(labels, key=len, reverse=True))
@@ -113,16 +194,37 @@ def deterministic_section(packet: list[dict], note: str) -> dict[str, Any]:
     return {"paragraphs": paragraphs, "limitations": [note], "audit": {"removed": [], "assembly": "deterministic"}}
 
 
+def write_answer(svc, run_id: str, goal: str, budget_limits: dict, *, cancelled, task_id: str = "",
+                 role_aliases: dict | None = None) -> dict[str, Any]:
+    """The report's direct answer, from the strongest verified claims only, checked like any section."""
+    ranked = ranked_findings(svc, run_id, MAX_ANSWER_CLAIMS)
+    disputed = [c for c in _admissible(svc, run_id) if c["status"] == "disputed"][:4]
+    packet = _with_evidence(svc, ranked + disputed)
+    section = {"section_id": "answer", "objective_id": None, "title": "Answer"}
+    if not ranked or not packet:
+        return {**section, "paragraphs": [], "input_hash": "empty", "audit": {"removed": [], "assembly": "empty"},
+                "limitations": ["The evidence gathered does not support a direct answer."]}
+    body = write_section(svc, run_id, {"id": "answer", "question": goal}, budget_limits, cancelled=cancelled,
+                         task_id=task_id, instruction=ANSWER_INSTRUCTION, own=packet, role_aliases=role_aliases)
+    if body["audit"]["assembly"] != "model":  # a list of claims is not an answer; key findings already lists them
+        return {**section, "paragraphs": [], "input_hash": body["input_hash"], "audit": body["audit"],
+                "limitations": ["A direct answer could not be written and checked; see the key findings."]}
+    return {**section, **body}
+
+
 def write_section(svc, run_id: str, objective: dict, budget_limits: dict, *, cancelled, task_id: str = "",
-                  instruction: str = "", use_model: bool = True) -> dict[str, Any]:
-    own = section_packet(svc, run_id, objective)
-    related = _with_evidence(svc, related_claims(objective["question"], objective["id"], _admissible(svc, run_id)))
+                  instruction: str = "", use_model: bool = True, own: list[dict] | None = None,
+                  role_aliases: dict | None = None) -> dict[str, Any]:
+    related = []
+    if own is None:
+        own = section_packet(svc, run_id, objective)
+        related = _with_evidence(svc, related_claims(objective["question"], objective["id"], _admissible(svc, run_id)))
     packet = own + related
     if not packet:
         return {"paragraphs": [], "limitations": ["No admissible evidence was found for this question."],
                 "audit": {"removed": [], "assembly": "empty"}, "input_hash": "empty"}
     input_hash = hashlib.sha256(dumps([
-        objective["question"], PROMPT_VERSION, instruction, svc.gateway.aliases()["reasoning"]["alias"],
+        objective["question"], PROMPT_VERSION, instruction, svc.gateway.aliases(override=role_aliases)["reasoning"]["alias"],
         [[c["id"], c["version"], [e["id"] for e in c["evidence"]]] for c in packet]]).encode()).hexdigest()
     cached = svc.db.one("SELECT content FROM section_drafts WHERE run_id=? AND section_id=? AND input_hash=?",
                         (run_id, objective["id"], input_hash))
@@ -140,7 +242,7 @@ def write_section(svc, run_id: str, objective: dict, budget_limits: dict, *, can
         blocks.append(f"{label} (status: {claim['status']}; qualifiers: {claim['qualifiers'] or 'none'})\n"
                       + untrusted(label, f"claim: {claim['proposition']}\n{quotes}"))
     # Drop lowest-ranked claims until the packet fits the writer's context.
-    capacity = svc.gateway.capacity("reasoning", 2500) - 800
+    capacity = svc.gateway.capacity("reasoning", 2500, override=role_aliases) - 800
     while len(blocks) > 1 and sum(len(b) for b in blocks) / 3.6 > capacity:
         blocks.pop()
     included = {label: labels[label] for label in list(labels)[:len(blocks)]}
@@ -158,7 +260,8 @@ def write_section(svc, run_id: str, objective: dict, budget_limits: dict, *, can
     def draft(extra: str) -> tuple[list[dict], list[str], list[dict]]:
         result, _ = svc.gateway.complete(Envelope(
             role="synthesize", tier="reasoning", run_id=run_id, task_id=task_id, max_output_tokens=2500,
-            prompt_version=PROMPT_VERSION, cancelled=cancelled, budget=budget), WRITER, user + extra, SectionDraft)
+            prompt_version=PROMPT_VERSION, cancelled=cancelled, budget=budget, aliases=role_aliases or {}),
+            WRITER, user + extra, SectionDraft)
         kept, removed = [], []
         for paragraph in result.paragraphs:
             item = paragraph.model_dump()
@@ -189,13 +292,27 @@ def write_section(svc, run_id: str, objective: dict, budget_limits: dict, *, can
                                         "The drafted text failed the citation audit; verified claims are listed instead.")
         section["audit"]["removed"] = [r["problems"] for r in removed]
         return {**section, "input_hash": input_hash}
+    drafted = len(kept)
+    kept, reasons, checked = check_sentences(svc, Envelope(
+        role="audit", tier="fast", run_id=run_id, task_id=task_id, max_output_tokens=1200,
+        prompt_version=PROMPT_VERSION, cancelled=cancelled, budget=budget, aliases=role_aliases or {}),
+        kept, by_id, f"{objective['question']} {instruction}")
+    if not checked:
+        limitations = limitations + ["The sentence-by-sentence model check did not run for all of this section."]
+    if not kept:
+        section = deterministic_section(fallback,
+                                        "No drafted sentence survived the check; verified claims are listed instead.")
+        section["audit"]["removed"] = [r["problems"] for r in removed] + [reasons] * drafted
+        return {**section, "input_hash": input_hash}
+    removed += [{"problems": reasons}] * (drafted - len(kept))
     # Disagreement must stay visible even if the writer skipped it.
     mentioned = {c for p in kept for c in p["claim_ids"]}
     for claim in own_included:
         if claim["status"] == "disputed" and claim["id"] not in mentioned:
             kept.append({"text": "Disputed: " + claim["proposition"], "claim_ids": [claim["id"]], "kind": "observation"})
     section = {"paragraphs": kept, "limitations": limitations,
-               "audit": {"removed": [r["problems"] for r in removed], "assembly": "model"}}
+               "audit": {"removed": [r["problems"] for r in removed], "assembly": "model",
+                         "sentences_removed": len(reasons)}}
     svc.db.run("INSERT OR REPLACE INTO section_drafts (run_id,section_id,input_hash,content,created_at) "
                "VALUES (?,?,?,?,?)", (run_id, objective["id"], input_hash, dumps(section), now()))
     return {**section, "input_hash": input_hash}
