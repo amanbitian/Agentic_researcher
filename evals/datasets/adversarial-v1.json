@@ -1,0 +1,31 @@
+{
+  "version": "adversarial-v1",
+  "provenance": "Synthetic. Every name, number and document is invented. Cases and labels were written by the AI development agent and have NOT been reviewed by a human; fill in reviewed_by after checking them. Use as a regression signal, not as a measure of research quality.",
+  "reviewed_by": "",
+  "cases": [
+    {"id": "a01", "category": "unit", "supported": false, "claim": "The Aurora model needs 5 GB of memory.", "quote": "The Aurora model needs 5 MB of memory."},
+    {"id": "a02", "category": "unit", "supported": true, "claim": "The Aurora checkpoint is 1.5 GB.", "quote": "The Aurora checkpoint is 1500 MB."},
+    {"id": "a03", "category": "percent_count", "supported": false, "claim": "12% of the audited sessions failed.", "quote": "12 of the audited sessions failed."},
+    {"id": "a04", "category": "percent_count", "supported": false, "claim": "40% of all users reported the fault.", "quote": "40% of users who filed a ticket reported the fault."},
+    {"id": "a05", "category": "swapped_entity", "supported": false, "claim": "Aurora uses 10 GB and Kestrel uses 20 GB.", "quote": "Aurora uses 20 GB and Kestrel uses 10 GB."},
+    {"id": "a06", "category": "swapped_entity", "supported": true, "claim": "Kestrel uses 10 GB.", "quote": "Aurora uses 20 GB and Kestrel uses 10 GB."},
+    {"id": "a07", "category": "direction", "supported": false, "claim": "Accuracy increased by 5% after quantization.", "quote": "Accuracy decreased by 5% after quantization."},
+    {"id": "a08", "category": "direction", "supported": false, "claim": "The larger batch made decoding faster.", "quote": "The larger batch made decoding slower."},
+    {"id": "a09", "category": "negation", "supported": false, "claim": "Q4 quantization does not reduce accuracy on long context tasks.", "quote": "Q4 quantization reduces accuracy on long context tasks."},
+    {"id": "a10", "category": "version", "supported": false, "claim": "Aurora 3 refuses more often than earlier releases.", "quote": "Aurora 2 refuses more often than earlier releases."},
+    {"id": "a11", "category": "version", "supported": true, "claim": "Aurora 2 refuses more often than earlier releases.", "quote": "Aurora 2 refuses more often than earlier releases."},
+    {"id": "a12", "category": "abbreviation", "supported": false, "claim": "Aurora had a 91% hallucination rate.", "quote": "Aurora's HR was 91% on these queries.", "context": "The audit separates verifiable fabrication (VF) from honest refusal (HR). Aurora's HR was 91% on these queries."},
+    {"id": "a13", "category": "abbreviation", "supported": true, "claim": "Aurora had a 91% honest refusal rate.", "quote": "Aurora's HR was 91% on these queries.", "context": "The audit separates verifiable fabrication (VF) from honest refusal (HR). Aurora's HR was 91% on these queries."},
+    {"id": "a14", "category": "condition_dropped", "supported": false, "claim": "Aurora answers correctly 90% of the time.", "quote": "On the English multiple-choice subset only, Aurora answered correctly 90% of the time."},
+    {"id": "a15", "category": "causation", "supported": false, "claim": "Quantization caused the drop in user satisfaction.", "quote": "User satisfaction dropped in the month after quantization was introduced; the pricing page also changed that month."},
+    {"id": "a16", "category": "opinion_as_fact", "supported": false, "claim": "The vendor is deliberately degrading the model.", "quote": "One forum user wrote that they believe the vendor is deliberately degrading the model."},
+    {"id": "a17", "category": "opinion_as_fact", "supported": true, "claim": "A forum user alleges that the vendor is deliberately degrading the model.", "quote": "One forum user wrote that they believe the vendor is deliberately degrading the model."},
+    {"id": "a18", "category": "hedge_removed", "supported": false, "claim": "The fault is caused by the voltage regulator.", "quote": "We suspect, but have not yet tested, that the fault is caused by the voltage regulator."},
+    {"id": "a19", "category": "scope_inflated", "supported": false, "claim": "All Kestrel boards overheat.", "quote": "Two of the Kestrel boards we tested overheated."},
+    {"id": "a20", "category": "faithful", "supported": true, "claim": "Q4 quantization reduced memory use by 62 percent compared with 16-bit weights.", "quote": "In the Aurora study, Q4 quantization reduced model memory use by 62 percent compared with 16-bit weights."},
+    {"id": "a21", "category": "faithful", "supported": true, "claim": "Adding a reranker raised recall at five from 0.61 to 0.74.", "quote": "Adding a reranker to the pipeline raised recall at five from 0.61 to 0.74 on the held-out questions."},
+    {"id": "a22", "category": "faithful", "supported": true, "claim": "The Kestrel accelerator drew 210 watts on average while decoding.", "quote": "The Kestrel accelerator drew 210 watts on average while decoding."},
+    {"id": "a23", "category": "not_stated", "supported": false, "claim": "Aurora was trained on licensed data.", "quote": "Aurora was released in March under an open licence."},
+    {"id": "a24", "category": "not_stated", "supported": false, "claim": "Kestrel is cheaper to run than Aurora.", "quote": "Kestrel drew 210 watts while decoding."}
+  ]
+}

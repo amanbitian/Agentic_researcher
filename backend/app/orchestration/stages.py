@@ -448,14 +448,17 @@ def _triage_results(ctx: Context, query: dict) -> None:
                    (score, ctx.run["id"], keys[index]))
 
 
+def blended_order(count: int, scores: dict[int, int]) -> list[int]:
+    """Word-match rank and the model's rating together. Nothing is dropped on the rating alone: in our
+    evaluation the model sometimes rated a relevant document 0."""
+    return sorted(range(count), key=lambda i: (-(1 / (5 + i) + 0.06 * scores.get(i, 1)), i))
+
+
 def _rerank(ctx: Context, question: str, passages: list[dict], wanted: int) -> list[dict]:
-    """Keep the passages that bear on the question; drop those that only share its topic words."""
+    """Passages that answer the question ahead of those that only share its topic words."""
     pool = passages[:24]
     scores = _rate(ctx, question, [p["text"] for p in pool])
-    if not scores:
-        return passages[:wanted]
-    order = sorted(range(len(pool)), key=lambda i: (-scores.get(i, 1), i))
-    return [pool[i] for i in order if scores.get(i, 1) > 0][:wanted]
+    return [pool[i] for i in blended_order(len(pool), scores)][:wanted]
 
 
 def extract(ctx: Context) -> dict:

@@ -50,3 +50,18 @@ def test_a_poorly_rated_source_ranks_lower(svc):
     svc.db.insert("feedback", {"target_type": "source", "target_id": first, "label": "wrong", "rating": 1,
                                "reason": "", "created_at": now()})
     assert search()[0]["source_id"] != first
+
+
+def test_human_reviews_become_benchmark_cases(svc, start, drive):
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location("export_reviews", Path(__file__).parents[2] / "scripts" / "export_reviews.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    run = start()
+    drive()
+    claim = svc.db.one("SELECT * FROM claims WHERE run_id=? AND status='supported' LIMIT 1", (run["id"],))
+    svc.ledger.review(claim["id"], "unsupported", "wrong model", "me")
+    cases = module.export(svc)["cases"]
+    assert [(c["id"], c["supported"]) for c in cases] == [(claim["id"], False)]

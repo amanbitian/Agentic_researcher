@@ -116,9 +116,10 @@ def _start_fetch(svc, run: dict, limits: dict, *, references_only: bool = False)
         key = found["candidate_key"]
         fit[key] = max(fit.get(key, 0.0), relevance(subject, found["title"] or "", body))
     rated = {r["candidate_key"]: r["rated"] for r in rows}
-    # The model's rating outranks shared words: 0 is off topic, and 2 or 3 is read even with no word in common.
+    # Skipped only when both signals agree: no word in common and not rated useful, or rated unrelated and
+    # barely overlapping. A rating of 2 or 3 is read even with no word in common.
     off_topic = {key for key, score in rated.items()
-                 if score == 0 or (not fit[key] and (score is None or score < 2))} - done
+                 if (not fit[key] and (score is None or score < 2)) or (score == 0 and fit[key] < 0.5)} - done
     if off_topic:
         emit(svc.db, run["id"], "off_topic_results_skipped", count=len(off_topic), subject=sorted(subject))
     by_objective: dict[str, list] = {}

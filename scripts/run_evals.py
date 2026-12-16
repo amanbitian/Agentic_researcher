@@ -28,12 +28,13 @@ import httpx  # noqa: E402
 from app import fixtures  # noqa: E402
 from app.config.settings import Settings, load_settings  # noqa: E402
 from app.evidence.checks import locate_quote, numeric_problems  # noqa: E402
-from app.inference.contracts import VERIFIER, Verdicts  # noqa: E402
+from app.inference.contracts import TRIAGE, VERIFIER, Triage, Verdicts  # noqa: E402
 from app.inference.gateway import Envelope, untrusted  # noqa: E402
 from app.ingest import library  # noqa: E402
 from app.ingest.parsers import ParseError, parse_isolated, parse_text  # noqa: E402
 from app.ingest.store import save_document  # noqa: E402
 from app.orchestration.runs import RunRequest, create_run  # noqa: E402
+from app.orchestration.stages import blended_order  # noqa: E402
 from app.orchestration.worker import Worker  # noqa: E402
 from app.services import Services  # noqa: E402
 
@@ -134,6 +135,30 @@ def live_judgements(svc, pairs: list[dict]) -> dict:
             if label.startswith("K") and label[1:].isdigit() and 0 < int(label[1:]) <= len(batch):
                 verdicts[batch[int(label[1:]) - 1]["id"]] = (verdict.verdict, meta["alias"])
     return {"verdicts": verdicts, "errors": errors, "seconds": time.perf_counter() - started}
+
+
+def model_reranked(svc, data: dict) -> dict:
+    """Lexical candidates reordered by the configured fast model, as research runs do it."""
+    _, doc_of = load_corpus(svc, data)
+    svc.settings.retrieval.mode = "lexical"
+    rows, errors, started = {"dev": [], "test": []}, 0, time.perf_counter()
+    for task in data["tasks"]:
+        if task["category"] in ("parser_failure", "privacy") or not task["relevant"]:
+            continue
+        found = svc.retriever.search(task["question"], namespaces=["public"], limit=K * 2)["results"]
+        if len(found) > 1:
+            user = f"Research question: {task['question']}\n\n" + "\n\n".join(
+                untrusted(f"S{i + 1}", hit["text"][:600]) for i, hit in enumerate(found))
+            try:
+                result, _ = svc.gateway.complete(Envelope(role="triage", max_output_tokens=800), TRIAGE, user, Triage)
+                scores = {int(r.candidate[1:]) - 1: r.score for r in result.ratings}
+                found = [found[i] for i in blended_order(len(found), scores)]
+            except Exception:  # counted and reported; the lexical order stands for that question
+                errors += 1
+        ranked = list(dict.fromkeys(doc_of[h["source_version_id"]] for h in found))
+        rows[task["split"]].append(ranking_metrics(ranked, set(task["relevant"])))
+    summary = {split: [round(mean([r[i] for r in values]), 3) for i in range(3)] + [len(values)] for split, values in rows.items()}
+    return {"summary": summary, "errors": errors, "seconds": time.perf_counter() - started}
 
 
 def fixture_pipeline(folder: str) -> dict:
@@ -271,9 +296,15 @@ def run(live: bool) -> dict:
         # --- optional live judgement ---------------------------------------------
         live_row = ["6c local LLM verifier", "not run", "start with --live and a running Studio"]
         live_table = None
+        rerank_row = ["2b lexical + local model rerank", "not run", "start with --live and a running Studio"]
         if live:
             judge = Services(settings_for(f"{folder}/live", local_config=True, fixture_mode=False, local_only=True))
             outcome = live_judgements(judge, pairs)
+            ranked = model_reranked(judge, data)
+            dev, test = ranked["summary"]["dev"], ranked["summary"]["test"]
+            rerank_row = ["2b lexical + local model rerank", "measured",
+                          f"test recall@{K} {test[0]}, MRR {test[1]}, nDCG {test[2]} (n={test[3]}); dev recall {dev[0]}; "
+                          f"{ranked['seconds']:.1f} s, {ranked['errors']} failed ratings"]
             judge.gateway.release_loaded()
             judge.db.close()
             answered = [p for p in pairs if p["id"] in outcome["verdicts"]]
@@ -296,13 +327,14 @@ def run(live: bool) -> dict:
         dev, test = result["summary"]["dev"], result["summary"]["test"]
         ablation.append([name, "measured", f"test recall@{K} {test[0]}, MRR {test[1]}, nDCG {test[2]} (n={test[3]}); dev recall {dev[0]}"])
     ablation += [[name, "not run", reason] for name, reason in missing.items()]
+    ablation.append(rerank_row)
     ablation += [
         ["6a extraction grounding + deterministic checks", "measured", f"{sum(ok for _, ok in traps)}/{len(traps)} numeric traps flagged, {sum(ok for _, ok in rejected)}/{len(rejected)} fabricated quotes rejected"],
         ["6b local NLI triage", "not run", "no NLI model configured" if not svc.settings.retrieval.nli_model else "not implemented in this harness"],
         live_row,
         ["7 adaptive planning + counter-evidence", "not run", "a rule-based stand-in cannot measure planning quality"],
         ["8 caches (retrieval only)", "measured", f"median query {statistics.median(lexical['cold_ms']):.2f} ms cold, {statistics.median(lexical['warm_ms']):.2f} ms warm"],
-        ["8 batching, routing, concurrency", "not run", "needs real model throughput measurements"],
+        ["8 batching, routing, concurrency", "measured separately", "scripts/bench_concurrency.py writes concurrency-*.json"],
         ["9 whole pipeline", "plumbing only", f"stand-in model: status {pipeline['status']} ({pipeline['stop']}) in {pipeline['seconds']:.2f} s"],
     ]
     tables = [{"title": "Ablation matrix", "columns": ["configuration", "status", "result"], "rows": ablation,

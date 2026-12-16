@@ -29,7 +29,7 @@ def test_a_new_embedding_model_requeues_old_passages(svc):
     assert svc.retriever.reindex_missing() == 1 and svc.retriever.reindex_missing() == 0
 
 
-def test_results_rated_irrelevant_are_not_downloaded(svc, start, drive, hooks):
+def test_a_result_rated_irrelevant_is_downloaded_last(svc, start, drive, hooks):
     from app import fixtures
 
     def reject_blog(request):
@@ -44,7 +44,14 @@ def test_results_rated_irrelevant_are_not_downloaded(svc, start, drive, hooks):
     hooks.intercept = reject_blog
     run = start()
     drive()
-    urls = [r["url"] for r in svc.db.all(
-        "SELECT s.url FROM run_sources r JOIN source_versions v ON v.id=r.source_version_id "
-        "JOIN sources s ON s.id=v.source_id WHERE r.run_id=?", (run["id"],))]
-    assert urls and not any("blog.example" in u for u in urls)
+    order = [(r["priority"], r["payload"]) for r in svc.db.all(
+        "SELECT priority,payload FROM tasks WHERE run_id=? AND kind='fetch' AND round=0", (run["id"],))]
+    blog = [p for p, payload in order if "blog.example" in payload]
+    assert blog and blog[0] == max(p for p, _ in order)
+
+
+def test_the_rating_reorders_but_never_drops():
+    from app.orchestration.stages import blended_order
+
+    assert blended_order(3, {0: 0, 1: 3, 2: 2}) == [1, 2, 0]
+    assert blended_order(2, {}) == [0, 1]

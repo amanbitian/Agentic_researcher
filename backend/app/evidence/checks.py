@@ -8,6 +8,8 @@ import re
 import statistics
 import unicodedata
 
+from app.evidence.meaning import measurements
+
 TRANSLATE = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-",
                            "—": "-", "−": "-", "\u00ad": None, " ": " "})
 
@@ -78,10 +80,14 @@ def numbers(text: str) -> list[tuple[float, str]]:
 def numeric_problems(claim: str, evidence: str) -> list[str]:
     """Every number in a claim must appear in its evidence with a compatible unit."""
     available = numbers(evidence)
+    measured = [(d, b) for _, d, b in measurements(evidence) if d]
+    # The same quantity written in another unit of its kind: 1.5 GB for 1500 MB.
+    converted = {v for v, d, b in measurements(claim) if d and any(
+        d == other and math.isclose(b, base, rel_tol=1e-6) for other, base in measured)}
     problems = []
     for value, unit in numbers(claim):
         same = [u for v, u in available if math.isclose(v, value, rel_tol=1e-9, abs_tol=1e-9)]
-        if not same:
+        if not same and value not in converted:
             problems.append(f"number {value:g}{unit} does not appear in the quoted evidence")
         elif unit == "%" and "%" not in same and "pp" in same:
             problems.append(f"{value:g}: claim says percent, evidence says percentage points")
