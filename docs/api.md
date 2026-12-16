@@ -1,7 +1,7 @@
 # API
 
-Base URL `http://127.0.0.1:8765`. Every `/api` route needs `Authorization: Bearer <token>` (the token is in
-`data/auth_token`). Errors are `{"error": {"type", "message"}}`. Lists take `limit` and `offset`. Full schemas:
+Base URL `http://127.0.0.1:8765`. No authentication on loopback. In LAN mode (`allow_lan`) every `/api` route
+needs `Authorization: Bearer <token>` (the token is in `data/auth_token`). Errors are `{"error": {"type", "message"}}`. Lists take `limit` and `offset`. Full schemas:
 [openapi.json](openapi.json), also served at `/api/v1/openapi.json`.
 
 - `POST /api/v1/runs` returns 202; send `Idempotency-Key` to make retries safe.

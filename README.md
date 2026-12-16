@@ -38,8 +38,9 @@ py scripts\bootstrap.py
 .\.venv\Scripts\python.exe scripts\serve.py
 ```
 
-Open the link it prints (it carries your local access token). With WSL2, run the backend inside WSL and open the
-link in a Windows browser.
+Open the link it prints. With WSL2, run the backend inside WSL and open the link in a Windows browser.
+
+There is no sign-in: anything running on this computer can use the app. A token is required only in LAN mode.
 
 To look around without Studio or network, add `--fixture`: synthetic sources and a rule-based stand-in model,
 labelled on every screen and kept in `data-fixture/`.

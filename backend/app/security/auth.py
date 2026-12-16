@@ -1,4 +1,4 @@
-"""Local access control: bearer token, Host/Origin allow-lists (DNS rebinding, CSRF), rate limit."""
+"""Access control: Host/Origin allow-lists (DNS rebinding, CSRF), rate limit, and a bearer token in LAN mode."""
 from __future__ import annotations
 
 import hmac
@@ -10,6 +10,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from app.config.settings import LOOPBACK_HOSTS, Settings
+
+
+def token_required(settings: Settings) -> bool:
+    """Only when other machines can reach the app. On this machine alone the API is open."""
+    return settings.allow_lan or settings.host not in LOOPBACK_HOSTS
 
 
 def load_token(data_dir: Path) -> str:

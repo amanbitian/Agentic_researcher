@@ -28,7 +28,8 @@ def error(status: int, kind: str, message: str) -> JSONResponse:
 
 def create_app(services: Services | None = None, *, token: str | None = None) -> FastAPI:
     svc = services or Services()
-    token = token or auth.load_token(svc.settings.data_path)
+    protected = auth.token_required(svc.settings)
+    token = (token or auth.load_token(svc.settings.data_path)) if protected else ""
     limiter = auth.RateLimiter()
     app = FastAPI(title="Agentic Researcher", version="0.1.0", docs_url=None, redoc_url=None, openapi_url="/api/v1/openapi.json")
     app.state.services, app.state.token = svc, token
@@ -43,7 +44,7 @@ def create_app(services: Services | None = None, *, token: str | None = None) ->
         if not limiter.allow(request.client.host if request.client else "local"):
             return error(429, "rate_limited", "too many requests")
         path = request.url.path
-        if path.startswith("/api/") and not auth.token_matches(request.headers.get("authorization", ""), token):
+        if protected and path.startswith("/api/") and not auth.token_matches(request.headers.get("authorization", ""), token):
             return error(401, "unauthorized", "missing or wrong access token")
         length = request.headers.get("content-length", "")
         if request.method in ("POST", "PUT", "PATCH"):

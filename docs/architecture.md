@@ -5,7 +5,7 @@ content-addressed artifact folder. No message broker and no vector server.
 
 ```mermaid
 flowchart LR
-  UI[React workbench] -- token, REST + SSE --> API[FastAPI /api/v1]
+  UI[React workbench] -- REST + SSE --> API[FastAPI /api/v1]
   MCP[MCP client] -- stdio --> M[mcp_server]
   API --> DB[(SQLite + FTS5)]
   M --> DB

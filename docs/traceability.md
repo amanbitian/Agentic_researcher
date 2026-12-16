@@ -24,7 +24,7 @@ are in `limitations.md`.
 | Prompt-injection isolation (4) | `untrusted()` | `test_evidence_wrapper_cannot_be_closed_from_inside`, evaluation gate |
 | Sectioned reports, revision, citations, exports (5) | `synthesis/` | `test_section_revision_creates_a_new_version`, `test_key_findings_state_a_repeated_claim_once`, E2E export hashes and diff |
 | Workbench screens, review, accessibility (5) | `frontend/src/` | E2E all six journeys, desktop and mobile |
-| Local auth, Host/Origin, LAN opt-in with TLS (5) | `main.py`, `security/auth.py` | `test_api_needs_token_and_local_host_and_origin`, `test_settings_refuse_remote_inference_and_lan_without_opt_in`, `test_lan_binding_requires_opt_in_and_tls` |
+| Host/Origin checks, token in LAN mode, LAN opt-in with TLS (5) | `main.py`, `security/auth.py` | `test_local_use_needs_no_token_but_keeps_host_and_origin_checks`, `test_lan_mode_needs_the_token`, `test_settings_refuse_remote_inference_and_lan_without_opt_in`, `test_lan_binding_requires_opt_in_and_tls` |
 | Redaction (5) | `observability/events.py` | `test_secrets_are_redacted` |
 | Calculator, experiments with approval (6) | `evidence/checks.py`, `experiments/` | `test_calculator_accepts_arithmetic_only`, `test_experiment_needs_exact_approval_and_sandbox` |
 | Watchlists and deltas (6) | `memory/watchlists.py` | `test_watchlist_runs_once_per_occurrence`, E2E |

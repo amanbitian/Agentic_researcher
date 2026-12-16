@@ -9,7 +9,6 @@ const python = process.env.AR_PYTHON ?? join(root, ".venv", process.platform ===
 const port = 8799;
 // A fresh data directory per run keeps fixture tests away from real research data.
 process.env.AR_E2E_DATA ??= mkdtempSync(join(tmpdir(), "ar-e2e-"));
-export const TOKEN = "e2e-local-fixture-only-token";
 // Use an installed browser (Edge on Windows) so no browser download is needed; set AR_E2E_CHANNEL="" for bundled Chromium.
 const channel = process.env.AR_E2E_CHANNEL ?? (process.platform === "win32" ? "msedge" : undefined);
 
@@ -28,6 +27,6 @@ export default defineConfig({
     command: `"${python}" "${join(root, "scripts", "serve.py")}" --fixture`,
     url: `http://127.0.0.1:${port}/healthz`,
     reuseExistingServer: false,
-    env: { AR_DATA_DIR: process.env.AR_E2E_DATA, AR_PORT: String(port), AR_AUTH_TOKEN: TOKEN },
+    env: { AR_DATA_DIR: process.env.AR_E2E_DATA, AR_PORT: String(port) },
   },
 });

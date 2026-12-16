@@ -39,7 +39,9 @@ def main() -> None:
                                   env=os.environ.copy())
     tls = svc.settings.host not in LOOPBACK_HOSTS
     host = svc.settings.host if tls else "127.0.0.1"
-    url = f"{'https' if tls else 'http'}://{host}:{svc.settings.port}/#token={app.state.token}"
+    url = f"{'https' if tls else 'http'}://{host}:{svc.settings.port}/"
+    if app.state.token:
+        url += f"#token={app.state.token}"
     print(f"\n  Agentic Researcher{' [FIXTURE MODE]' if svc.settings.fixture_mode else ''}\n  Open: {url}\n", flush=True)
     try:
         uvicorn.run(app, host=svc.settings.host, port=svc.settings.port, log_level="warning", access_log=False,

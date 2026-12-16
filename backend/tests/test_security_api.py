@@ -97,12 +97,19 @@ def test_import_boundary_and_symlink_escape(svc, tmp_path):
     assert not result["imported"] and result["skipped"]
 
 
-def test_api_needs_token_and_local_host_and_origin(client):
+def test_local_use_needs_no_token_but_keeps_host_and_origin_checks(client):
+    assert client.get("/api/v1/runs").status_code == 200
+    assert client.get("/api/v1/runs", headers={"Host": "attacker.example.com"}).status_code == 400
+    for origin in ("https://attacker.example.com", "null"):
+        assert client.post("/api/v1/runs", headers={"Origin": origin}, json={}).status_code == 403
+
+
+def test_lan_mode_needs_the_token(svc):
+    svc.settings.allow_lan = True
+    client = TestClient(create_app(svc, token=TOKEN))
     assert client.get("/api/v1/runs").status_code == 401
     assert client.get("/api/v1/runs", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/api/v1/runs", headers=AUTH).status_code == 200
-    assert client.get("/api/v1/runs", headers={**AUTH, "Host": "attacker.example.com"}).status_code == 400
-    assert client.post("/api/v1/runs", headers={**AUTH, "Origin": "https://attacker.example.com"}, json={}).status_code == 403
     assert client.get("/api/v1/exports/exp_none").status_code == 401
     assert client.get("/api/v1/runs/x/stream").status_code == 401
     assert client.get("/healthz").status_code == 200

@@ -3,11 +3,10 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { TOKEN } from "../playwright.config";
 
 const GOAL = "How does Q4 quantization affect memory use and accuracy?";
 const open = async (page: Page, path = "") => {
-  await page.goto(`/#token=${TOKEN}`);
+  await page.goto("/");
   await expect(page.getByText("FIXTURE MODE")).toBeVisible();
   if (path) await page.goto(`/#/${path}`);
 };
@@ -110,16 +109,13 @@ test("every screen loads accessibly without horizontal overflow", async ({ page 
   }
 });
 
-test("lost backend disables actions and a bad token asks again", async ({ page }) => {
+test("lost backend disables actions", async ({ page }) => {
   await open(page, "new");
   await page.route("**/api/v1/**", (route) => route.abort());
   await page.reload();
   await expect(page.getByRole("alert").filter({ hasText: "Cannot reach the backend" }).first()).toBeVisible();
   await expect(page.getByLabel("Research goal or question")).toBeDisabled();
   await page.unroute("**/api/v1/**");
-  await page.evaluate(() => localStorage.setItem("ar_token", "wrong"));
-  await page.reload();
-  await expect(page.getByRole("heading", { name: "Access token needed" })).toBeVisible();
 });
 
 test("an unwanted investigation can be deleted after confirming", async ({ page }, info) => {
