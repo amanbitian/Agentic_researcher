@@ -182,4 +182,5 @@ def same_statement(a: str, b: str) -> bool:
     if {d for _, d, _ in measurements(a)} != {d for _, d, _ in measurements(b)}:
         return False
     letters = lambda text: {w for w in re.findall(r"\b[B-HJ-Z]\b", text)}
-    return versions(a) == versions(b) and letters(a) == letters(b)
+    codes = lambda text: {w.lower() for w in re.findall(r"\b[A-Za-z]+\d[A-Za-z0-9]*\b", text)}  # Q4, V3, K2
+    return versions(a) == versions(b) and letters(a) == letters(b) and codes(a) == codes(b)
