@@ -54,6 +54,18 @@ Defects found only by live runs, now fixed and covered by tests: verdicts droppe
 claim text instead of ids; quotes rejected over PDF line-break hyphenation; internal claim ids in report prose;
 over-strict arXiv, GitHub and Hugging Face queries; off-topic pages fetched.
 
+With web search through SearXNG (standard mode):
+
+| Question | Outcome |
+| --- | --- |
+| Portable monitor buying guide | Cited report from 10 web pages, 118 claims supported; a shop's return policy reached the key findings |
+| SpeedyBee AIO wiring diagram | Cited report using the maker's manual and ArduPilot pages, 61 claims supported; variants and one unconfirmed board mixed in |
+
+Further defects found by these runs: facts about one board reported as another's (an earlier run gave the
+F405 WING's regulator figures as the AIO's); shop policy text taken as advice; unrelated statements listed as
+disagreements. The first now has a deterministic rule and the second a prompt instruction, checked on the
+passage that failed.
+
 ## Targets
 
 No speed-up or quality target from the specification is claimed. To measure them: start Studio, run with `--live`,
@@ -64,5 +76,5 @@ configure the embedding and reranker models, add human-labelled tasks, and compa
 
 | Suite | Result on 16 December 2026 |
 | --- | --- |
-| `pytest backend/tests` | 91 passed (offline, fixtures) |
+| `pytest backend/tests` | 94 passed (offline, fixtures) |
 | `npm run e2e` | 12 passed: 6 journeys on desktop and mobile viewports in Edge, with axe WCAG 2 A/AA checks |

@@ -32,6 +32,8 @@
 - **Similar products get mixed.** A report can gather facts about several variants of a board or model. A rule
   rejects a claim that borrows a product name from your question when its source never says it, but it cannot
   tell variants apart when the source does. Check the cited source before wiring or buying anything.
+- The model sometimes marks compatible statements as contradicting ("all five outputs support DShot" against
+  "outputs 1 to 4 support bidirectional DShot"), which shows both as disputed.
 - Sites that refuse automated fetches (HTTP 403) are not read. PDFs with broken font encoding yield garbled
   text, and quotes from the garbled parts are rejected.
 - In one live session the API once did not answer for over 20 seconds during a run. The cause was not found.

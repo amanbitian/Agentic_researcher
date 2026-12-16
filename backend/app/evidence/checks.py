@@ -90,6 +90,10 @@ def numeric_problems(claim: str, evidence: str) -> list[str]:
     return problems
 
 
+# Words for parts and interfaces, not for a particular product or variant.
+GENERIC_ACRONYMS = {"API", "BEC", "CPU", "ESC", "GPS", "GPU", "HDMI", "LCD", "LED", "PDF", "PWM", "RAM", "UART", "USB", "VTX"}
+
+
 def borrowed_names(claim: str, question: str, evidence: str) -> list[str]:
     """A product or model name the claim took from the question although its source never says it.
 
@@ -97,7 +101,7 @@ def borrowed_names(claim: str, question: str, evidence: str) -> list[str]:
     are reported as another's. Only name-like words (AIO, SpeedyBee) are checked.
     """
     found = evidence.lower()
-    names = set(re.findall(r"\b(?:[A-Z]{3,}|[A-Za-z]*[a-z][A-Z][A-Za-z]*)\b", question))
+    names = set(re.findall(r"\b(?:[A-Z]{3,}|[A-Za-z]*[a-z][A-Z][A-Za-z]*)\b", question)) - GENERIC_ACRONYMS
     return [f"'{name}' comes from the question; the source does not say it" for name in sorted(names)
             if re.search(rf"\b{name}\b", claim, re.I) and name.lower() not in found]
 

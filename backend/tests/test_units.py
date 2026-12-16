@@ -258,4 +258,5 @@ def test_a_model_name_borrowed_from_the_question_is_rejected():
     assert borrowed_names("The SpeedyBee AIO board provides a 5V BEC", asked, wing) == [
         "'AIO' comes from the question; the source does not say it"]
     assert not borrowed_names("The SpeedyBee F405WING provides a 5V BEC", asked, wing)
+    assert not borrowed_names("The SpeedyBee F405WING drives any ESC", "SpeedyBee ESC pads", wing)
     assert not borrowed_names("The SpeedyBee F405 AIO provides a 5V BEC", asked, "SpeedyBee F405 AIO manual: 5V")
