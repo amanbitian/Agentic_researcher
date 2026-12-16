@@ -100,7 +100,8 @@ REFERENCE_PRIORITY = 50
 def _start_fetch(svc, run: dict, limits: dict, *, references_only: bool = False) -> int:
     rows = svc.db.all(
         "SELECT r.candidate_key,q.objective_id,SUM(1.0/(60+r.rank)) AS score,MAX(q.intent='primary') AS prim,"
-        "COUNT(DISTINCT r.provider) AS providers FROM search_results r JOIN queries q ON q.id=r.query_id "
+        "COUNT(DISTINCT r.provider) AS providers,MAX(r.relevance) AS rated "
+        "FROM search_results r JOIN queries q ON q.id=r.query_id "
         "WHERE r.run_id=? AND r.fetch_status IN ('discovered','retry') AND (?=0 OR r.provider='reference') "
         "GROUP BY r.candidate_key,q.objective_id", (run["id"], int(references_only)))
     tried = Counter(json.loads(r["payload"]).get("candidate_key") for r in
@@ -114,11 +115,14 @@ def _start_fetch(svc, run: dict, limits: dict, *, references_only: bool = False)
         body = f"{found['snippet'] or ''} {json.loads(found['record']).get('abstract', '')}"
         key = found["candidate_key"]
         fit[key] = max(fit.get(key, 0.0), relevance(subject, found["title"] or "", body))
-    off_topic = {r["candidate_key"] for r in rows if not fit[r["candidate_key"]]} - done
+    rated = {r["candidate_key"]: r["rated"] for r in rows}
+    # The model's rating outranks shared words: 0 is off topic, and 2 or 3 is read even with no word in common.
+    off_topic = {key for key, score in rated.items()
+                 if score == 0 or (not fit[key] and (score is None or score < 2))} - done
     if off_topic:
         emit(svc.db, run["id"], "off_topic_results_skipped", count=len(off_topic), subject=sorted(subject))
     by_objective: dict[str, list] = {}
-    for row in sorted(rows, key=lambda r: (-fit[r["candidate_key"]], -(r["score"] * (1 + 0.15 * r["prim"] + 0.1 * (r["providers"] - 1))), r["candidate_key"])):
+    for row in sorted(rows, key=lambda r: (-(1.5 if r["rated"] is None else r["rated"]), -fit[r["candidate_key"]], -(r["score"] * (1 + 0.15 * r["prim"] + 0.1 * (r["providers"] - 1))), r["candidate_key"])):
         if row["candidate_key"] not in done | off_topic:
             by_objective.setdefault(row["objective_id"], []).append(row["candidate_key"])
     remaining = int(Budget(svc.db, run["id"], limits).remaining("sources"))

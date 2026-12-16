@@ -14,7 +14,8 @@ from app.db.database import dumps, now
 from app.evidence.checks import borrowed_names, numeric_problems
 from app.evidence.meaning import definitions, meaning_problems, versions
 from app.inference.contracts import (CONFLICT, EXTRACTOR, FOLLOWUP, PLANNER, PROMPT_VERSION, VERIFIER,
-                                     ConflictJudgements, Extraction, FollowUp, Plan, PlanReview, PLAN_REVIEW, Verdicts)
+                                     ConflictJudgements, Extraction, FollowUp, Plan, PlanReview, PLAN_REVIEW, TRIAGE, Triage,
+                                     Verdicts)
 from app.inference.gateway import Envelope, InferenceError, untrusted
 from app.ingest.chunker import estimate_tokens
 from app.ingest.fetcher import Cancelled, FetchError
@@ -184,6 +185,8 @@ def search(ctx: Context) -> dict:
         state = "done" if not failed else "failed" if len(failed) == len(status) else "partial"
         ctx.db.run("UPDATE queries SET status=?,providers=?,result_count=? WHERE id=?",
                    (state, dumps(status), total, query["id"]))
+    if ctx.svc.settings.retrieval.llm_rerank and not ctx.cancelled():
+        _triage_results(ctx, query)
     ctx.event("search_done", query_id=query["id"], results=total, failed=failed, status=state)
     return {"results": total, "providers": len(status), "status": state}
 
@@ -414,6 +417,47 @@ def _with_terms(svc, passage: dict) -> str:
     return "\n".join([passage["text"], *extra])
 
 
+def _rate(ctx: Context, question: str, items: list[str]) -> dict[int, int]:
+    """The local model's 0-3 judgement of each item against the question, by meaning rather than shared words."""
+    user = f"Research question: {question}\n\n" + "\n\n".join(
+        untrusted(f"S{i + 1}", text[:600]) for i, text in enumerate(items))
+    try:
+        result, _ = ctx.svc.gateway.complete(ctx.envelope("triage", "fast", 800), TRIAGE, user, Triage)
+    except InferenceError as exc:
+        if exc.kind not in ("invalid_output", "context_overflow"):
+            raise
+        return {}
+    except BudgetExhausted:  # ranking is an aid; the word-overlap order still stands without it
+        return {}
+    return {int(r.candidate[1:]) - 1: r.score for r in result.ratings if 0 < int(r.candidate[1:]) <= len(items)}
+
+
+def _triage_results(ctx: Context, query: dict) -> None:
+    rows = ctx.db.all("SELECT candidate_key,title,snippet,record FROM search_results WHERE query_id=? ORDER BY rank",
+                      (query["id"],))
+    seen: dict[str, str] = {}
+    for row in rows:
+        abstract = json.loads(row["record"]).get("abstract", "")
+        seen.setdefault(row["candidate_key"], f"{row['title']}\n{abstract or row['snippet'] or ''}")
+    if len(seen) < 2:
+        return
+    keys = list(seen)[:24]
+    objective = ctx.db.one("SELECT question FROM objectives WHERE id=?", (query["objective_id"],))
+    for index, score in _rate(ctx, (objective or {}).get("question") or query["text"], [seen[k] for k in keys]).items():
+        ctx.db.run("UPDATE search_results SET relevance=? WHERE run_id=? AND candidate_key=?",
+                   (score, ctx.run["id"], keys[index]))
+
+
+def _rerank(ctx: Context, question: str, passages: list[dict], wanted: int) -> list[dict]:
+    """Keep the passages that bear on the question; drop those that only share its topic words."""
+    pool = passages[:24]
+    scores = _rate(ctx, question, [p["text"] for p in pool])
+    if not scores:
+        return passages[:wanted]
+    order = sorted(range(len(pool)), key=lambda i: (-scores.get(i, 1), i))
+    return [pool[i] for i in order if scores.get(i, 1) > 0][:wanted]
+
+
 def extract(ctx: Context) -> dict:
     objective = ctx.db.one("SELECT * FROM objectives WHERE id=?", (ctx.task["objective_id"],))
     ids, namespaces = run_source_versions(ctx.svc, ctx.run["id"], ctx.request)
@@ -424,9 +468,14 @@ def extract(ctx: Context) -> dict:
     wanted = int(ctx.limits["passages_per_objective"])
     ctx.svc.retriever.process_outbox(1000)
     query = retrieval_query(ctx.db, objective, ctx.run["id"], ctx.task["round"])
+    cfg = ctx.svc.settings.retrieval
+    by_model = cfg.llm_rerank and not cfg.reranker_model
     found = ctx.svc.retriever.search(query, namespaces=namespaces, source_version_ids=ids,
-                                     limit=wanted + len(seen), per_family=4)
-    passages = [p for p in found["results"] if p["id"] not in seen][:wanted]
+                                     limit=wanted * (2 if by_model else 1) + len(seen), per_family=4)
+    passages = [p for p in found["results"] if p["id"] not in seen]
+    if by_model and len(passages) > 1:
+        passages = _rerank(ctx, objective["question"], passages, wanted)
+    passages = passages[:wanted]
     if not passages:
         return {"passages": [], "claims": 0, "mode": found["mode"]}
 

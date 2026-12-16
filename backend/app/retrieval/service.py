@@ -3,17 +3,20 @@ source-family diversity. SQLite stays authoritative; vectors are rebuildable."""
 from __future__ import annotations
 
 import hashlib
+import heapq
 import re
 from typing import Any, Iterable
 
 from app.config.settings import Settings
 from app.db.database import Database, dumps, now
+from app.evidence.quality import quality
 from app.observability.events import cache_get, cache_put
 from app.retrieval.models import LocalModels
 
 STOPWORDS = set("a an and are as at be been by can do does for from has have how in into is it its of on or "
                 "that the their there these this to was were what when where which who why will with".split())
-RANKING_VERSION = "rank-1"
+RANKING_VERSION = "rank-2"
+DENSE_BATCH = 20_000
 
 
 def rrf(ranked_lists: Iterable[list[str]], k: int = 60) -> dict[str, float]:
@@ -39,6 +42,7 @@ def fts_query(text: str) -> str:
 class Retriever:
     def __init__(self, settings: Settings, db: Database, models: LocalModels):
         self.settings, self.db, self.models = settings, db, models
+        self._checked_index = ""
 
     @property
     def index_id(self) -> str:
@@ -46,6 +50,7 @@ class Retriever:
 
     def process_outbox(self, limit: int = 200) -> int:
         """Bring vectors up to date. Without an embedding model the outbox simply stays queued."""
+        self.reindex_missing()
         rows = self.db.all("SELECT * FROM index_outbox WHERE attempts<5 ORDER BY id LIMIT ?", (limit,))
         deletes = [r for r in rows if r["op"] == "delete"]
         for row in deletes:
@@ -73,6 +78,16 @@ class Retriever:
             for row in upserts:
                 self.db.run("DELETE FROM index_outbox WHERE id=?", (row["id"],))
         return len(rows)
+
+    def reindex_missing(self) -> int:
+        """After the embedding model changes, queue every passage the new index has no vector for."""
+        if not self.settings.retrieval.embedding_model or self._checked_index == self.index_id:
+            return 0
+        self._checked_index = self.index_id
+        return self.db.run(
+            "INSERT INTO index_outbox (passage_id,op,created_at) SELECT p.id,'upsert',? FROM passages p WHERE "
+            "NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.passage_hash=p.hash AND e.index_id=?) AND "
+            "NOT EXISTS (SELECT 1 FROM index_outbox o WHERE o.passage_id=p.id)", (now(), self.index_id))
 
     def _scope(self, source_version_ids: list[str] | None, namespaces: list[str]) -> tuple[str, list[Any]]:
         marks = ",".join("?" for _ in namespaces)
@@ -102,15 +117,22 @@ class Retriever:
             return None
         import numpy as np
 
-        rows = self.db.all(
-            "SELECT p.id,e.vector FROM passages p JOIN source_versions v ON v.id=p.source_version_id "
-            "JOIN sources s ON s.id=v.source_id JOIN embeddings e ON e.passage_hash=p.hash "
-            f"WHERE e.index_id=? AND {scope} LIMIT 200000", (self.index_id, *params))
-        if not rows:
-            return []
-        matrix = np.frombuffer(b"".join(r["vector"] for r in rows), dtype="float32").reshape(len(rows), -1)
-        order = np.argsort(-(matrix @ encoded[0].astype("float32")))[:limit]
-        return [rows[i]["id"] for i in order]
+        # Exact search over the whole corpus, a batch at a time, so no passage is ever silently left out.
+        wanted = encoded[0].astype("float32")
+        best: list[tuple[float, str]] = []
+        after = 0
+        while True:
+            rows = self.db.all(
+                "SELECT p.rowid AS r,p.id,e.vector FROM passages p JOIN source_versions v ON v.id=p.source_version_id "
+                "JOIN sources s ON s.id=v.source_id JOIN embeddings e ON e.passage_hash=p.hash "
+                f"WHERE e.index_id=? AND p.rowid>? AND {scope} ORDER BY p.rowid LIMIT ?",
+                (self.index_id, after, *params, DENSE_BATCH))
+            if not rows:
+                break
+            after = rows[-1]["r"]
+            matrix = np.frombuffer(b"".join(r["vector"] for r in rows), dtype="float32").reshape(len(rows), -1)
+            best = heapq.nlargest(limit, best + list(zip((matrix @ wanted).tolist(), (r["id"] for r in rows))))
+        return [passage_id for _, passage_id in best]
 
     def status(self) -> dict[str, Any]:
         semantic = bool(self.settings.retrieval.embedding_model) and "embedding" not in self.models.errors
@@ -136,7 +158,7 @@ class Retriever:
         if cfg.mode == "dense" and dense is None:
             lexical = self.lexical(query, scope, params, cfg.shortlist)
         fused = rrf([lst for lst in (lexical, dense or []) if lst], cfg.rrf_k)
-        ordered = sorted(fused, key=lambda i: (-fused[i], i))[:cfg.shortlist]
+        ordered = sorted(fused, key=lambda i: (-fused[i], i))[:cfg.shortlist * 2]
         results = []
         if ordered:
             marks = ",".join("?" for _ in ordered)
@@ -145,6 +167,11 @@ class Retriever:
                 "s.family_id,s.title,s.url,s.doi,s.source_type,s.namespace,v.access_level,v.published_at,"
                 "v.retraction_status FROM passages p JOIN source_versions v ON v.id=p.source_version_id "
                 f"JOIN sources s ON s.id=v.source_id WHERE p.id IN ({marks})", tuple(ordered))}
+            # Relevance first, weighted by how far the kind of source can be relied on. Retracted work is out.
+            trust = {i: quality(r["source_type"], r["url"] or "", access_level=r["access_level"],
+                                retraction=r["retraction_status"] or "")[0] for i, r in rows.items()}
+            ordered = sorted((i for i in ordered if rows[i]["retraction_status"] != "retracted"),
+                             key=lambda i: (-fused[i] * (0.7 + 0.6 * trust[i]), i))[:cfg.shortlist]
             scores = self.models.rerank(query, [rows[i]["text"] for i in ordered]) if cfg.rerank else None
             if scores is not None:
                 by_id = dict(zip(ordered, scores))
@@ -158,7 +185,7 @@ class Retriever:
                 results.append({**row, "scores": {
                     "lexical_rank": lexical.index(passage_id) + 1 if passage_id in lexical else None,
                     "dense_rank": dense.index(passage_id) + 1 if dense and passage_id in dense else None,
-                    "rrf": round(fused[passage_id], 6),
+                    "rrf": round(fused[passage_id], 6), "source_quality": trust[passage_id],
                     "rerank_raw": by_id[passage_id] if scores is not None else None}})
                 if len(results) >= limit:
                     break

@@ -79,6 +79,8 @@ class RetrievalSettings(Strict):
     shortlist: int = Field(50, ge=5, le=500)
     mode: Literal["fusion", "lexical", "dense"] = "fusion"
     rerank: bool = True
+    # Without a cross-encoder, the local language model rates search results and passages by meaning.
+    llm_rerank: bool = True
 
 
 class FetchSettings(Strict):
