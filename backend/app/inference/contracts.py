@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import ConfigDict, BaseModel, Field
 
-PROMPT_VERSION = "p13"
+PROMPT_VERSION = "p14"
 Intent = Literal["overview", "synonym", "exact", "primary", "documentation", "constraint", "alternative", "counter"]
 
 
@@ -23,7 +23,14 @@ class PlannedObjective(BaseModel):
     queries: list[PlannedQuery] = Field(min_length=1, max_length=6)
 
 
+def _ask_for_hypotheses(schema: dict) -> None:
+    """The model must name competing explanations; a plan a person edits may still have none."""
+    schema.setdefault("required", []).append("hypotheses")
+    schema["properties"]["hypotheses"]["minItems"] = 2
+
+
 class Plan(BaseModel):
+    model_config = ConfigDict(json_schema_extra=_ask_for_hypotheses)
     objectives: list[PlannedObjective] = Field(min_length=1, max_length=12)
     notes: str = Field("", max_length=1000)
     # Competing explanations to test, so the search does not only look for one of them.
@@ -153,6 +160,10 @@ goal asks. List each problem in one sentence."""
 TRIAGE = """Rate each search result for how likely it is to hold evidence that answers its research question:
 3 = directly answers it, 2 = likely useful, 1 = only the same topic, 0 = unrelated. Judge the meaning, not
 shared words. 'candidate' is the id only, such as S1."""
+
+FINDING_RATING = """Rate how much each finding would help the person who asked the question: 3 = directly answers
+part of it; 2 = specific evidence that helps them judge or check it; 1 = general background or a disclaimer that
+would be true of any such tool; 0 = about something else. 'candidate' is the id only, such as S1."""
 
 SENTENCE_AUDIT = """For each numbered sentence decide whether the listed claims support it. A sentence is not
 supported if it states a fact, figure, name, cause or comparison that no claim states, or says the opposite of a

@@ -7,6 +7,7 @@ from collections import Counter
 
 from app.db.database import dumps, new_id, now
 from app.observability.events import emit
+from app.orchestration.intent import question_query
 from app.orchestration import queue
 from app.orchestration.budgets import Budget, limits_for
 from app.orchestration.runs import RunRequest, current_plan, set_status
@@ -68,6 +69,10 @@ def _start_search(svc, run: dict, limits: dict) -> int:
         if objectives:
             queries.insert(len(lists) + n, {"text": hypothesis[:300], "intent": "alternative",
                                            "objective_id": objectives[n % len(objectives)]["id"]})
+    asked = question_query(RunRequest.model_validate_json(run["request"]).goal)
+    if objectives and len(asked) >= 3:  # first, and never crowded out by the plan's own wording
+        queries.insert(0, {"text": asked, "intent": "question",
+                           "objective_id": max(objectives, key=lambda o: o["importance"])["id"]})
     budget = Budget(svc.db, run["id"], limits)
     share = 1.0 if limits["rounds"] <= 1 else 0.65
     cap = max(min(len(lists), int(budget.remaining("queries"))), int(budget.remaining("queries") * share))
@@ -95,12 +100,13 @@ def relevance(subject: set[str], title: str, body: str) -> float:
 
 
 REFERENCE_PRIORITY = 50
+ASKED_READS = 3
 
 
 def _start_fetch(svc, run: dict, limits: dict, *, references_only: bool = False) -> int:
     rows = svc.db.all(
         "SELECT r.candidate_key,q.objective_id,SUM(1.0/(60+r.rank)) AS score,MAX(q.intent='primary') AS prim,"
-        "COUNT(DISTINCT r.provider) AS providers,MAX(r.relevance) AS rated "
+        "COUNT(DISTINCT r.provider) AS providers,MAX(r.relevance) AS rated,MAX(q.intent='question') AS asked "
         "FROM search_results r JOIN queries q ON q.id=r.query_id "
         "WHERE r.run_id=? AND r.fetch_status IN ('discovered','retry') AND (?=0 OR r.provider='reference') "
         "GROUP BY r.candidate_key,q.objective_id", (run["id"], int(references_only)))
@@ -133,6 +139,13 @@ def _start_fetch(svc, run: dict, limits: dict, *, references_only: bool = False)
         cap = min(3, remaining // 3)  # leave the budget to later searches
     chosen: list[tuple[str, str]] = []
     seen: set[str] = set()
+    # What the literal question turns up is read first: the best few, however the other searches score.
+    for row in sorted((r for r in rows if r["asked"] and r["candidate_key"] not in done | off_topic
+                       and (r["rated"] is None or r["rated"] >= 2)),
+                      key=lambda r: (-(r["rated"] or 2), -r["score"], r["candidate_key"])):
+        if len(chosen) < min(cap, ASKED_READS) and row["candidate_key"] not in seen:
+            seen.add(row["candidate_key"])
+            chosen.append((row["candidate_key"], row["objective_id"]))
     depth = 0
     while len(chosen) < cap and any(depth < len(v) for v in by_objective.values()):
         for objective, keys in by_objective.items():

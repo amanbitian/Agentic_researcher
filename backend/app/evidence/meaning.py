@@ -184,3 +184,21 @@ def same_statement(a: str, b: str) -> bool:
     letters = lambda text: {w for w in re.findall(r"\b[B-HJ-Z]\b", text)}
     codes = lambda text: {w.lower() for w in re.findall(r"\b[A-Za-z]+\d[A-Za-z0-9]*\b", text)}  # Q4, V3, K2
     return versions(a) == versions(b) and letters(a) == letters(b) and codes(a) == codes(b)
+
+
+def apparently_disagree(a: str, b: str) -> bool:
+    """Two statements about the same thing that give different figures, or where only one is negated. Without
+    both, "these differ by conditions" is just two separate facts."""
+    def words(text: str) -> set[str]:
+        return {w[:5] for w in re.findall(r"[a-z]{3,}", text.lower()) if w not in {"the", "and", "are", "for", "that", "with", "not", "never"}}
+
+    left, right = words(a), words(b)
+    if not left or len(left & right) / len(left | right) < 0.4:
+        return False
+    negation = re.compile(r"\b(?:not|no|never|cannot)\b|n't\b", re.I)
+    if bool(negation.search(a)) != bool(negation.search(b)):
+        return True
+    figures = [{(d, round(base, 6)) for _, d, base in measurements(text)} for text in (a, b)]
+    # Each gives a figure of some kind that the other does not: "8 to 10 W" against "8 to 12 W".
+    return any({v for d, v in figures[0] - figures[1] if d == kind} and {v for d, v in figures[1] - figures[0] if d == kind}
+               for kind in {d for d, _ in figures[0]})

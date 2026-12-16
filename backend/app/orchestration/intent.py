@@ -37,3 +37,14 @@ def drift_problems(goal: str, plan: Plan) -> list[str]:
         if wanted and not wanted & {t[:5] for t in terms(text)}:
             problems.append(f"the question '{objective.question[:120]}' shares nothing with the goal")
     return problems
+
+
+ASKING = NOT_A_NAME | set("me we us mine please about whether if there any it its this that".split())
+
+
+def question_query(goal: str) -> str:
+    """The goal itself as a search. A plan's paraphrases can miss the people who asked, or alleged, the very
+    same thing."""
+    first = re.split(r"(?<=[.?!])\s+|\n", goal.strip())[0]
+    words = [w.rstrip(".") for w in re.findall(r"[A-Za-z0-9][\w.\-]*", first)]
+    return " ".join([w for w in words if w and w.lower() not in ASKING][:12])

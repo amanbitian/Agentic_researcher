@@ -110,3 +110,33 @@ def test_removed_sentences_are_recorded(svc, start, drive):
     drafts = [json.loads(r["content"]) for r in svc.db.all("SELECT content FROM section_drafts WHERE run_id=?", (run["id"],))]
     assert objective and drafts
     assert all("removed_sentences" in d["audit"] for d in drafts if d["audit"]["assembly"] == "model")
+
+
+def test_findings_are_varied_and_generic_ones_are_left_out(svc, start, drive):
+    run = start()
+    drive()
+    claims = writer.ranked_findings(svc, run["id"], 45)
+    first = claims[0]
+    twin = {**first, "id": "twin", "proposition": first["proposition"].rstrip(".") + " in practice."}
+    chosen = writer.select_findings(svc, [first, twin, *claims[1:]], None, limit=10, per_source=2)
+    assert "twin" not in [c["id"] for c in chosen]
+    pages = [svc.ledger.evidence_for(c["id"])[0]["url"] for c in chosen]
+    assert all(pages.count(page) <= 2 for page in pages)
+    rated = writer.select_findings(svc, claims, {claims[0]["id"]: 0, claims[-1]["id"]: 3}, limit=10, per_source=9)
+    assert rated[0]["id"] == claims[-1]["id"] and claims[0]["id"] not in [c["id"] for c in rated]
+
+
+def test_a_sentence_does_not_point_back_at_a_removed_one():
+    claim = {"proposition": "Anthropic staff initially answered quality degradation reports without acknowledging the issues"}
+    dangling = "Anthropic staff initially answered these reports without acknowledging the issues."
+    assert writer.stands_alone(dangling, [claim]) == claim["proposition"] + "."
+    assert writer.stands_alone("They then moved on.", [claim]) == ""
+    assert writer.stands_alone("However, the tool keeps a log.", [claim]) == "The tool keeps a log."
+    assert writer.stands_alone("Tools such as linters help.", [claim]) == "Tools such as linters help."
+
+
+def test_the_question_itself_is_searched(svc, start, drive):
+    run = start(goal="Is Claude sabotaging my project?")
+    drive()
+    first = svc.db.one("SELECT text,intent FROM queries WHERE run_id=? ORDER BY rowid LIMIT 1", (run["id"],))
+    assert (first["intent"], first["text"]) == ("question", "Claude sabotaging project")

@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 from app.db.database import dumps, now
 from app.evidence.checks import borrowed_names, needs_unit_conversion, numeric_problems
-from app.evidence.meaning import definitions, meaning_problems, versions
+from app.evidence.meaning import apparently_disagree, definitions, meaning_problems, versions
 from app.evidence.quality import quality
 from app.inference.contracts import (CONFLICT, EXTRACTOR, FOLLOWUP, PLANNER, PROMPT_VERSION, VERIFIER,
                                      ConflictJudgements, Extraction, FollowUp, Plan, PlanReview, PLAN_REVIEW, TRIAGE, Triage,
@@ -715,12 +715,6 @@ def _conflict_pairs(claims: list[dict]) -> list[tuple[dict, dict]]:
                                                                 -x[0], x[1]["id"]))[:MAX_PAIRS]]
 
 
-def _apparently_disagree(a: dict, b: dict) -> bool:
-    """Different figures or a negation: without either, "differs by conditions" is just two separate facts."""
-    negated = bool({"not", "no", "never"} & (set(a["norm"].split()) ^ set(b["norm"].split())))
-    return negated or bool(numeric_problems(a["proposition"], b["proposition"]))
-
-
 def _record_conflict(ctx: Context, objective_id: str, a: dict, b: dict, relation: str, reason: str) -> None:
     ctx.db.insert("conflicts", {"id": f"cf_{a['id'][4:12]}_{b['id'][4:12]}", "run_id": ctx.run["id"],
                                 "objective_id": objective_id, "claim_a": a["id"], "claim_b": b["id"],
@@ -750,7 +744,7 @@ def _find_conflicts(ctx: Context) -> None:
                 continue
             left, right = versions(a["proposition"]), versions(b["proposition"])
             if left and right and not left & right:  # different versions cannot contradict each other
-                if _apparently_disagree(a, b):
+                if apparently_disagree(a["proposition"], b["proposition"]):
                     _record_conflict(ctx, objective["id"], a, b, "different_conditions", "they describe different versions")
                 continue
             pairs.append((a, b))
@@ -772,7 +766,7 @@ def _find_conflicts(ctx: Context) -> None:
                 if not label.isdigit() or not 0 < int(label) <= len(batch) or judgement.relation in ("agree", "unrelated"):
                     continue
                 a, b = batch[int(label) - 1]
-                if judgement.relation == "different_conditions" and not _apparently_disagree(a, b):
+                if judgement.relation == "different_conditions" and not apparently_disagree(a["proposition"], b["proposition"]):
                     continue
                 _record_conflict(ctx, objective["id"], a, b, judgement.relation, judgement.reason)
 
@@ -922,7 +916,7 @@ def _disputed_critical(db, run_id: str) -> int:
 
 
 def assemble(svc, run: dict, sections: list[dict], stop_reason: str, *, cancelled_run: bool = False,
-             answer: dict | None = None) -> dict:
+             answer: dict | None = None, ratings: dict[str, int] | None = None) -> dict:
     run_id = run["id"]
     request = RunRequest.model_validate(json.loads(run["request"]))
     coverage = svc.ledger.coverage(run_id, run["mode"])
@@ -933,7 +927,7 @@ def assemble(svc, run: dict, sections: list[dict], stop_reason: str, *, cancelle
         {"section_id": o["id"], "objective_id": o["id"], "title": o["question"], "paragraphs": [],
          "limitations": ["This section could not be written."], "input_hash": "missing"}
         for o in coverage if o["id"] not in written]
-    parts = ([answer] if answer else []) + [report.key_findings(svc, run_id)] + [
+    parts = ([answer] if answer else []) + [report.key_findings(svc, run_id, ratings)] + [
         s for s in sections if s.get("paragraphs") or s.get("limitations")]
     conflicts = report.disputes_section(svc, run_id)
     if conflicts:
@@ -985,10 +979,13 @@ def publish(ctx: Context) -> dict:
                           (ctx.run["id"], ctx.task["id"]))
     if existing:
         return {"already_published": True}
+    ratings = writer.rate_findings(ctx.svc, ctx.run["id"], ctx.request.goal, ctx.limits, cancelled=ctx.cancelled,
+                                   task_id=ctx.task["id"], role_aliases=ctx.request.role_aliases)
     answer = writer.write_answer(ctx.svc, ctx.run["id"], ctx.request.goal, ctx.limits, cancelled=ctx.cancelled,
-                                 task_id=ctx.task["id"], role_aliases=ctx.request.role_aliases)
+                                 task_id=ctx.task["id"], role_aliases=ctx.request.role_aliases, ratings=ratings)
     with ctx.db.tx():
-        result = assemble(ctx.svc, ctx.run, sections, ctx.run["stop_reason"] or "coverage_met", answer=answer)
+        result = assemble(ctx.svc, ctx.run, sections, ctx.run["stop_reason"] or "coverage_met", answer=answer,
+                          ratings=ratings)
         ctx.db.run("UPDATE report_versions SET note=? WHERE report_id=? AND version=?",
                    (ctx.task["id"], result["report_id"], result["version"]))
     ctx.event("report_ready", **result)
@@ -1018,12 +1015,14 @@ def revise(ctx: Context) -> dict:
     fresh = writer.write_section(ctx.svc, ctx.run["id"], objective, ctx.limits, cancelled=ctx.cancelled,
                                  role_aliases=ctx.request.role_aliases,
                                  task_id=ctx.task["id"], instruction=payload.get("instruction", ""))
+    ratings = writer.rate_findings(ctx.svc, ctx.run["id"], ctx.request.goal, ctx.limits, cancelled=ctx.cancelled,
+                                   task_id=ctx.task["id"], role_aliases=ctx.request.role_aliases)
     sections = []
     for section in current["sections"]:
         if section["section_id"] == objective["id"]:
             sections.append({**section, **fresh})
         elif section["section_id"] == "key_findings":
-            sections.append(report.key_findings(ctx.svc, ctx.run["id"]))
+            sections.append(report.key_findings(ctx.svc, ctx.run["id"], ratings))
         else:
             sections.append(section)
     status, gates = report_status(

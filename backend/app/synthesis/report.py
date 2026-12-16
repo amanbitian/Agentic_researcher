@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from app.evidence.meaning import apparently_disagree
 from app.db.database import dumps, new_id, now
 from app.evidence.ledger import ADMISSIBLE
 
@@ -52,21 +53,21 @@ def publish(svc, run_id: str, sections: list[dict], *, status: str, limitations:
     return {"report_id": report["id"], "version": version, "status": status}
 
 
-def key_findings(svc, run_id: str) -> dict[str, Any]:
-    """Deterministic summary: the best claims overall, at most two per objective, verbatim."""
-    from app.synthesis.writer import ranked_findings
+def key_findings(svc, run_id: str, ratings: dict[str, int] | None = None) -> dict[str, Any]:
+    """The claims that most help the question, verbatim: varied by source and objective, none repeated."""
+    from app.synthesis.writer import MAX_RATED_FINDINGS, ranked_findings, select_findings
 
-    paragraphs = []
-    seen: dict[str, dict] = {}  # the same finding can answer two objectives; state it once
-    taken: dict[str, int] = {}
-    for claim in ranked_findings(svc, run_id, 40):
-        key = " ".join(claim["proposition"].casefold().split())
-        if key in seen:
-            seen[key]["claim_ids"].append(claim["id"])
-        elif taken.get(claim["objective_id"], 0) < 2 and len(paragraphs) < 10:
-            taken[claim["objective_id"]] = taken.get(claim["objective_id"], 0) + 1
-            seen[key] = {"text": claim["proposition"], "claim_ids": [claim["id"]], "kind": "observation"}
-            paragraphs.append(seen[key])
+    claims = ranked_findings(svc, run_id, MAX_RATED_FINDINGS)
+    same: dict[str, list[str]] = {}  # the same finding can answer two objectives; state it once, cite both
+    for claim in claims:
+        same.setdefault(" ".join(claim["proposition"].casefold().split()), []).append(claim["id"])
+    chosen = select_findings(svc, claims, ratings, limit=10, per_source=2, per_objective=3)
+    # Where there is specific evidence, general background and disclaimers do not pad the list.
+    strong = [c for c in chosen if (ratings or {}).get(c["id"], 0) >= 2]
+    if len(strong) >= 4:
+        chosen = strong
+    paragraphs = [{"text": c["proposition"], "claim_ids": same[" ".join(c["proposition"].casefold().split())],
+                   "kind": "observation"} for c in chosen]
     return {"section_id": "key_findings", "title": "Key findings", "paragraphs": paragraphs,
             "limitations": [] if paragraphs else ["No claim reached the supported threshold."], "input_hash": "auto"}
 
@@ -79,6 +80,9 @@ def disputes_section(svc, run_id: str) -> dict[str, Any] | None:
     paragraphs = []
     for row in rows:
         if row["sa"] not in ADMISSIBLE or row["sb"] not in ADMISSIBLE:
+            continue
+        # Two claims about different things are not a disagreement, whatever the model called them.
+        if row["kind"] != "conflict" and not apparently_disagree(row["pa"], row["pb"]):
             continue
         label = "Unresolved conflict" if row["kind"] == "conflict" else "Differs by conditions"
         paragraphs.append({"text": f"{label}: “{row['pa']}” versus “{row['pb']}”. {row['reason'] or ''}",

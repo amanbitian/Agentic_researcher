@@ -240,14 +240,17 @@ def test_source_title_is_passed_as_data_that_cannot_break_the_wrapper():
 
 
 def test_unrelated_facts_are_not_reported_as_a_disagreement():
-    from app.orchestration.stages import _apparently_disagree
+    from app.evidence.meaning import apparently_disagree
 
-    def claim(text):
-        return {"proposition": text, "norm": text.lower()}
-
-    assert not _apparently_disagree(claim("UART1 connects the GPS module"), claim("UART3 connects the receiver"))
-    assert _apparently_disagree(claim("The screen draws 8W to 10W"), claim("The screen draws 8W to 12W"))
-    assert _apparently_disagree(claim("The port supports video"), claim("The port does not support video"))
+    assert not apparently_disagree("UART1 connects the GPS module", "UART3 connects the receiver")
+    assert apparently_disagree("The screen draws 8W to 10W", "The screen draws 8W to 12W")
+    assert apparently_disagree("The port supports video", "The port does not support video")
+    # The two that reached a real report: a list position is not a figure, and a subcategory is not a denial.
+    assert not apparently_disagree("Integration tests catch wiring failures from failure mode #2",
+                                   "End-to-end testing catches wiring failures that slipped past integration tests")
+    assert not apparently_disagree(
+        "In terminal interactions the interface behaves unexpectedly or output is not rendered reliably",
+        "Keybinding issues in terminal interactions occur when keystrokes are ignored or trigger wrong behaviour")
 
 
 def test_a_model_name_borrowed_from_the_question_is_rejected():

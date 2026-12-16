@@ -11,8 +11,10 @@ from app.db.database import dumps, now
 from app.evidence.checks import numeric_problems
 from app.evidence.ledger import ADMISSIBLE
 from app.evidence.quality import quality
+from app.observability.events import cache_get, cache_put
 from app.evidence.meaning import association_problems, direction_problems, unit_problems, version_problems
-from app.inference.contracts import PROMPT_VERSION, SENTENCE_AUDIT, WRITER, SectionDraft, SentenceChecks
+from app.inference.contracts import (
+    FINDING_RATING, PROMPT_VERSION, SENTENCE_AUDIT, WRITER, SectionDraft, SentenceChecks, Triage)
 from app.inference.gateway import Envelope, InferenceError, untrusted
 from app.orchestration.budgets import Budget, BudgetExhausted
 from app.retrieval.service import terms
@@ -20,6 +22,7 @@ from app.retrieval.service import terms
 MAX_PACKET_CLAIMS = 24
 MAX_RELATED_CLAIMS = 8
 MAX_ANSWER_CLAIMS = 14
+MAX_RATED_FINDINGS = 45
 ANSWER_INSTRUCTION = ("This is the report's direct answer. In one or two short paragraphs, answer the question "
                       "first and plainly, then say what remains disputed or uncertain.")
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[\"'(\u201c]?[A-Z0-9])")
@@ -74,6 +77,88 @@ def ranked_findings(svc, run_id: str, limit: int) -> list[dict]:
     if any(answered for *_, answered in scored):
         scored = [item for item in scored if item[3]]
     return [claim for _, _, claim, _ in sorted(scored, key=lambda item: item[:2])[:limit]]
+
+
+def rate_findings(svc, run_id: str, goal: str, budget_limits: dict, *, cancelled, task_id: str = "",
+                  role_aliases: dict | None = None) -> dict[str, int]:
+    """How much each candidate finding helps whoever asked. Partial or empty when the model cannot say."""
+    claims = ranked_findings(svc, run_id, MAX_RATED_FINDINGS)
+    key = "findings:" + hashlib.sha256(dumps([goal, PROMPT_VERSION, [c["id"] for c in claims]]).encode()).hexdigest()
+    if (cached := cache_get(svc.db, key, "findings")) is not None:
+        return cached
+    budget = Budget(svc.db, run_id, budget_limits, synthesis=True)
+    ratings: dict[str, int] = {}
+    for start in range(0, len(claims), 15):
+        batch = claims[start:start + 15]
+        user = f"Question: {goal}\n\n" + "\n".join(untrusted(f"S{i + 1}", c["proposition"]) for i, c in enumerate(batch))
+        try:
+            result, _ = svc.gateway.complete(Envelope(
+                role="triage", tier="reasoning", run_id=run_id, task_id=task_id, max_output_tokens=900,
+                prompt_version=PROMPT_VERSION, cancelled=cancelled, budget=budget, aliases=role_aliases or {}),
+                FINDING_RATING, user, Triage)
+        except (InferenceError, BudgetExhausted) as exc:
+            if getattr(exc, "kind", "") == "cancelled":
+                raise
+            return ratings
+        for rating in result.ratings:
+            if 0 < (number := int(rating.candidate[1:])) <= len(batch):
+                ratings[batch[number - 1]["id"]] = rating.score
+    cache_put(svc.db, key, "findings", "private", ratings, None)
+    return ratings
+
+
+def _repeats(a: str, b: str) -> bool:
+    """One statement says nearly everything the other does, with no figure or negation between them."""
+    left, right = {t[:5] for t in terms(a)}, {t[:5] for t in terms(b)}
+    short, long = sorted((a, b), key=len)
+    negations = {"not", "no", "never"}
+    return (len(left & right) >= 0.75 * max(1, min(len(left), len(right)))
+            and not numeric_problems(short, long)
+            and bool(negations & set(a.lower().split())) == bool(negations & set(b.lower().split())))
+
+
+def select_findings(svc, claims: list[dict], ratings: dict[str, int] | None, *, limit: int, per_source: int,
+                    per_objective: int = 0) -> list[dict]:
+    """Most helpful first, no near-repeats, and no single page speaking for the whole report."""
+    ratings = ratings or {}
+    ordered = [c for _, c in sorted(enumerate(claims), key=lambda p: (-ratings.get(p[1]["id"], 1.5), p[0]))]
+    useful = [c for c in ordered if ratings.get(c["id"]) != 0] or ordered
+    chosen: list[dict] = []
+    sources: Counter = Counter()
+    objectives: Counter = Counter()
+    for claim in useful:
+        if len(chosen) >= limit:
+            break
+        if any(_repeats(claim["proposition"], other["proposition"]) for other in chosen):
+            continue
+        source = next((e["url"] or e["source_version_id"] for e in svc.ledger.evidence_for(claim["id"])
+                       if e["relation"] in ("supports", "partial")), claim["id"])
+        if sources[source] >= per_source or (per_objective and objectives[claim["objective_id"]] >= per_objective):
+            continue
+        sources[source] += 1
+        objectives[claim["objective_id"]] += 1
+        chosen.append(claim)
+    return chosen
+
+
+LEADING_LINK = re.compile(r"^(?:However|Additionally|Furthermore|Moreover|Similarly|Also|Thus|Therefore|"
+                          r"Consequently|As a result|In contrast|Conversely|Nevertheless),\s+")
+POINTS_BACK = re.compile(r"^(?:This|That|These|Those|Such|They|It|He|She|Their|Its)\b|"
+                         r"\b(?:these|those|such(?!\s+as\b))\s+\w+|\bthe (?:former|latter)\b", re.I)
+
+
+def stands_alone(sentence: str, claims: list[dict]) -> str:
+    """A sentence whose predecessor was just removed: keep it if it reads by itself, say the claim it came from
+    if it points back at what is gone, and drop it if neither works."""
+    sentence = LEADING_LINK.sub("", sentence)
+    sentence = sentence[:1].upper() + sentence[1:]
+    if not POINTS_BACK.search(sentence):
+        return sentence
+    words = set(terms(sentence))
+    scored = [(len(words & set(terms(c["proposition"]))) / max(1, len(set(terms(c["proposition"])))), c["proposition"])
+              for c in claims if not POINTS_BACK.search(c["proposition"])]
+    share, proposition = max(scored, default=(0.0, ""))
+    return proposition.rstrip(". ") + "." if share >= 0.6 else ""
 
 
 def section_packet(svc, run_id: str, objective: dict) -> list[dict[str, Any]]:
@@ -174,9 +259,17 @@ def check_sentences(svc, envelope: Envelope, paragraphs: list[dict], by_id: dict
                 raise
     out = []
     for i, (paragraph, sentences) in enumerate(zip(paragraphs, split)):
-        kept = [s for j, s in enumerate(sentences) if (i, j) not in bad]
+        cited = [by_id[c] for c in paragraph["claim_ids"] if c in by_id]
+        kept: list[str] = []
+        for j, sentence in enumerate(sentences):
+            if (i, j) in bad:
+                continue
+            if (i, j - 1) in bad:
+                sentence = stands_alone(sentence, cited)
+            if sentence and sentence not in kept:
+                kept.append(sentence)
         if kept:
-            out.append({**paragraph, "text": " ".join(kept)} if len(kept) < len(sentences) else paragraph)
+            out.append(paragraph if kept == sentences else {**paragraph, "text": " ".join(kept)})
     return out, reasons, checked
 
 
@@ -198,9 +291,10 @@ def deterministic_section(packet: list[dict], note: str) -> dict[str, Any]:
 
 
 def write_answer(svc, run_id: str, goal: str, budget_limits: dict, *, cancelled, task_id: str = "",
-                 role_aliases: dict | None = None) -> dict[str, Any]:
+                 role_aliases: dict | None = None, ratings: dict[str, int] | None = None) -> dict[str, Any]:
     """The report's direct answer, from the strongest verified claims only, checked like any section."""
-    ranked = ranked_findings(svc, run_id, MAX_ANSWER_CLAIMS)
+    ranked = select_findings(svc, ranked_findings(svc, run_id, MAX_RATED_FINDINGS), ratings,
+                             limit=MAX_ANSWER_CLAIMS, per_source=3)
     disputed = [c for c in _admissible(svc, run_id) if c["status"] == "disputed"][:4]
     packet = _with_evidence(svc, ranked + disputed)
     section = {"section_id": "answer", "objective_id": None, "title": "Answer"}
