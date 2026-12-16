@@ -65,14 +65,29 @@ not supported. See `providers.md`.
 
 ## Retrieval models
 
-Without local models retrieval is lexical (BM25) and the UI says `degraded`. For dense retrieval and reranking:
+Without local models retrieval is lexical (BM25) and the UI says `degraded`. To add search by meaning, a reranker
+and an NLI classifier (about 5.5 GB):
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\bootstrap.py --download-models
+.\.venv\Scripts\python.exe -m pip install -r requirements-models.txt
 ```
 
-This downloads several GB (BGE-M3 and its reranker). Then set the two model names in Settings. Models load with
-`local_files_only`, so nothing is fetched at run time. This path has not been exercised with real weights.
+```powershell
+.\.venv\Scripts\python.exe scripts\download_models.py
+```
+
+The second command downloads pinned revisions of `BAAI/bge-m3`, `BAAI/bge-reranker-v2-m3` and
+`cross-encoder/nli-deberta-v3-base` into the Hugging Face cache (`~/.cache/huggingface`, or `HF_HOME`) and prints
+the `[retrieval]` lines to add to `agentic.toml`. Models load from disk only (`HF_HUB_OFFLINE`), on the device in
+`retrieval.device` (default `cpu`, so they take no GPU memory from Studio). Then index what is already in the
+library (about 6 passages a second on a fast desktop CPU):
+
+```powershell
+.\.venv\Scripts\python.exe scripts\build_index.py
+```
+
+Set `retrieval.rerank = false` to keep the reranker installed but unused; the measurements in `evaluation.md` are why
+this machine does. Remove a model line from `agentic.toml` to go back.
 
 ## Running
 

@@ -77,6 +77,13 @@ def numbers(text: str) -> list[tuple[float, str]]:
     return out
 
 
+def needs_unit_conversion(claim: str, evidence: str) -> bool:
+    """True when a figure matches its evidence only after converting units, which language models do badly."""
+    available = [value for value, _ in numbers(evidence)]
+    return any(not any(math.isclose(value, other, rel_tol=1e-9, abs_tol=1e-9) for other in available)
+               for value, _ in numbers(claim)) and not numeric_problems(claim, evidence)
+
+
 def numeric_problems(claim: str, evidence: str) -> list[str]:
     """Every number in a claim must appear in its evidence with a compatible unit."""
     available = numbers(evidence)

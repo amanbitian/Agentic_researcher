@@ -22,7 +22,7 @@ Tests are in `backend/tests/`, mostly `test_quality.py`, `test_discovery.py`, `t
 | # | Status | What changed |
 | --- | --- | --- |
 | 07 | Fixed | Queries are routed to providers by topic (keyword rules) |
-| 08 | Partly | The local model rates results by meaning; no embedding model |
+| 08 | Partly | The local model rates search results by meaning; fetched passages are also searched by meaning (BGE-M3) |
 | 09 | Partly | Deeper in later rounds; a second page from SearXNG and OpenAlex when results are thin |
 | 10 | Fixed | A query is `done`, `partial` or `failed`, with each provider's outcome |
 | 11 | Fixed | One retry after a short wait, then the other free providers |
@@ -45,11 +45,11 @@ Tests are in `backend/tests/`, mostly `test_quality.py`, `test_discovery.py`, `t
 
 | # | Status | What changed |
 | --- | --- | --- |
-| 21 | Blocked | No embedding model is installed (a download of a few GB plus PyTorch) |
-| 22 | Blocked | No cross-encoder. The local model's rating stands in; on the evaluation set it neither helped nor hurt |
+| 21 | Fixed | BGE-M3 runs locally and is combined with word search. Measured gain on the real library is modest (`evaluation.md`) |
+| 22 | Fixed | BGE reranker configured and benchmarked. It is off by default: no clear gain over the model rating, at about 14 s more per question |
 | 23 | Fixed | Ranking is weighted by the kind of source; retracted work is excluded |
 | 24 | Fixed | Later rounds retrieve for the unmet requirements and new queries |
-| 25 | Fixed | Changing the embedding model queues old passages (not run with a real model) |
+| 25 | Fixed | Changing the embedding model queues old passages; `scripts/build_index.py` indexed 5,561 with BGE-M3 |
 | 26 | Fixed | Exact search in batches, with no corpus cap; no approximate index |
 | 27 | Fixed | The verifier marks claims that are off the question; they are not written up |
 
@@ -68,7 +68,7 @@ Tests are in `backend/tests/`, mostly `test_quality.py`, `test_discovery.py`, `t
 | 36 | Fixed | Figures, and critical claims on weaker sources, need both models; one weak source does not settle a critical claim |
 | 37 | Partly | Opinions and hypotheses are labelled and the writer is told; they are not in a separate section |
 | 38 | Fixed | Wider context with section, table heading and abbreviations |
-| 39 | Blocked | No NLI model to calibrate |
+| 39 | Partly | An NLI model can veto a supporting verdict. Threshold 0.8 checked on 24 unreviewed cases and 261 real pieces of evidence; not calibrated on human labels |
 | 40 | Fixed | Disagreement between models, or with NLI, downgrades the claim |
 | 41 | Partly | Sources that copy the same words or link to each other count once; paraphrased syndication is missed |
 | 42 | Fixed | Verification cache keys include the models and prompt version |
@@ -107,5 +107,5 @@ Tests are in `backend/tests/`, mostly `test_quality.py`, `test_discovery.py`, `t
 | 61 | Fixed | Measured: two requests in flight gave about 70% more throughput, four only 8% more; the setting is 2 |
 | 62 | Fixed | Input and output are reserved together and settled on cancellation |
 | 63 | Partly | 24 adversarial cases; written by the AI agent, **not reviewed by a person** |
-| 64 | Partly | Lexical, model-rated and verifier configurations measured; semantic, hybrid and cross-encoder blocked |
+| 64 | Fixed | Lexical, dense, fused, reranked, NLI and model-verified configurations are measured; the test corpus is too easy to separate the retrieval ones |
 | 65 | Partly | A claim you reject is refused later, a source you rate 1 or 2 ranks lower, reviews export as test cases; nothing is calibrated automatically |

@@ -2,6 +2,7 @@
 
     python scripts/run_verifier_bench.py          rules only; no model, no network
     python scripts/run_verifier_bench.py --live   also each configured Studio model, and the two together (opt-in)
+    python scripts/run_verifier_bench.py --nli    also the configured local NLI model, at several veto thresholds
 
 A case is "accepted" when the claim would be published as supported. Results go to evals/benchmarks/.
 """
@@ -19,10 +20,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
 from app.config.settings import Settings, load_settings  # noqa: E402
-from app.evidence.checks import numeric_problems  # noqa: E402
+from app.evidence.checks import needs_unit_conversion, numeric_problems  # noqa: E402
 from app.evidence.meaning import meaning_problems  # noqa: E402
 from app.inference.contracts import PROMPT_VERSION, VERIFIER, Verdicts  # noqa: E402
 from app.inference.gateway import Envelope, untrusted  # noqa: E402
+from app.retrieval.models import LocalModels  # noqa: E402
 from app.services import Services  # noqa: E402
 
 DATASET = ROOT / "evals" / "datasets" / "adversarial-v1.json"
@@ -55,6 +57,27 @@ def model_accepts(svc, tier: str, cases: list[dict]) -> tuple[dict[str, bool], l
     return accepted, errors, time.perf_counter() - started
 
 
+VETO_THRESHOLDS = (0.3, 0.5, 0.8, 0.95)
+
+
+def nli_rows(cases: list[dict], rules: dict[str, bool], studio: dict[str, bool]) -> tuple[dict, dict]:
+    """The classifier's probabilities per case, and what it adds as a veto on top of the other checks."""
+    models = LocalModels(load_settings().retrieval)
+    probabilities = {c["id"]: models.nli(c["quote"], c["claim"]) for c in cases}
+    if any(p is None for p in probabilities.values()):
+        raise SystemExit(f"NLI model unavailable: {models.errors.get('nli', 'not configured')}")
+    rows = {"NLI alone (entailment must be most likely)": score(
+        cases, {k: max(p, key=p.get) == "support" for k, p in probabilities.items()})}
+    for limit in VETO_THRESHOLDS:
+        # As in research runs: the classifier is not asked where a figure only matches after unit conversion.
+        veto = {c["id"]: probabilities[c["id"]]["contradiction"] <= limit or needs_unit_conversion(
+            c["claim"], f"{c['quote']} {c.get('context', c['quote'])}") for c in cases}
+        rows[f"rules + NLI veto above {limit}"] = score(cases, {k: rules[k] and veto[k] for k in veto})
+        if studio:
+            rows[f"rules + both models + NLI veto above {limit}"] = score(cases, {k: studio[k] and veto[k] for k in studio})
+    return rows, {k: {name: round(value, 3) for name, value in p.items()} for k, p in probabilities.items()}
+
+
 def score(cases: list[dict], accepted: dict[str, bool]) -> dict:
     judged = [c for c in cases if c["id"] in accepted]
     wrong_in = [c["id"] for c in judged if accepted[c["id"]] and not c["supported"]]
@@ -70,6 +93,7 @@ def score(cases: list[dict], accepted: dict[str, bool]) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--live", action="store_true", help="also ask the configured Studio models (loads them)")
+    parser.add_argument("--nli", action="store_true", help="also run the configured local NLI model")
     parser.add_argument("--cases", type=Path, default=DATASET)
     args = parser.parse_args()
     data = json.loads(args.cases.read_text(encoding="utf-8"))
@@ -78,6 +102,7 @@ def main() -> int:
     report = {"created_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"), "dataset": data["version"],
               "provenance": data["provenance"], "prompt_version": PROMPT_VERSION, "rows": {"rules only": score(cases, rules)}}
     failed = False
+    studio: dict[str, bool] = {}
     if args.live:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             settings = load_settings().model_copy(deep=True, update={"data_dir": folder, "fixture_mode": False})
@@ -96,12 +121,16 @@ def main() -> int:
                 both = {k: rules[k] and per_tier["fast"][k] and per_tier["reasoning"][k]
                         for k in per_tier["fast"] if k in per_tier["reasoning"]}
                 report["rows"]["rules + both models must agree"] = score(cases, both)
+                studio = both
                 report["models"] = {t: {"alias": a["alias"], "model": a["model"]} for t, a in aliases.items()}
                 svc.gateway.release_loaded()
             finally:
                 svc.db.close()
     else:
         Settings()  # the offline path needs no configuration
+    if args.nli:
+        rows, report["nli_probabilities"] = nli_rows(cases, rules, studio)
+        report["rows"].update(rows)
     folder = ROOT / "evals" / "benchmarks"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"verifier-{report['created_at'].replace(':', '').replace('+0000', 'Z')}.json"

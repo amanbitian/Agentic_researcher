@@ -1,0 +1,319 @@
+{
+ "created_at": "2026-12-16T19:26:09+00:00",
+ "dataset": "adversarial-v1",
+ "provenance": "Synthetic. Every name, number and document is invented. Cases and labels were written by the AI development agent and have NOT been reviewed by a human; fill in reviewed_by after checking them. Use as a regression signal, not as a measure of research quality.",
+ "prompt_version": "p12",
+ "rows": {
+  "rules only": {
+   "judged": 24,
+   "of": 24,
+   "twisted_claims_refused": "6/16",
+   "faithful_claims_accepted": "8/8",
+   "wrongly_accepted": [
+    "a04",
+    "a08",
+    "a09",
+    "a14",
+    "a15",
+    "a16",
+    "a18",
+    "a19",
+    "a23",
+    "a24"
+   ],
+   "wrongly_refused": []
+  },
+  "ar-fast alone": {
+   "judged": 24,
+   "of": 24,
+   "twisted_claims_refused": "14/16",
+   "faithful_claims_accepted": "8/8",
+   "wrongly_accepted": [
+    "a12",
+    "a15"
+   ],
+   "wrongly_refused": [],
+   "seconds": 20.6,
+   "errors": []
+  },
+  "rules + ar-fast": {
+   "judged": 24,
+   "of": 24,
+   "twisted_claims_refused": "15/16",
+   "faithful_claims_accepted": "8/8",
+   "wrongly_accepted": [
+    "a15"
+   ],
+   "wrongly_refused": []
+  },
+  "ar-reasoning-q4 alone": {
+   "judged": 24,
+   "of": 24,
+   "twisted_claims_refused": "16/16",
+   "faithful_claims_accepted": "8/8",
+   "wrongly_accepted": [],
+   "wrongly_refused": [],
+   "seconds": 18.8,
+   "errors": []
+  },
+  "rules + ar-reasoning-q4": {
+   "judged": 24,
+   "of": 24,
+   "twisted_claims_refused": "16/16",
+   "faithful_claims_accepted": "8/8",
+   "wrongly_accepted": [],
+   "wrongly_refused": []
+  },
+  "rules + both models must agree": {
+   "judged": 24,
+   "of": 24,
+   "twisted_claims_refused": "16/16",
+   "faithful_claims_accepted": "8/8",
+   "wrongly_accepted": [],
+   "wrongly_refused": []
+  },
+  "NLI alone (entailment must be most likely)": {
+   "judged": 24,
+   "of": 24,
+   "twisted_claims_refused": "14/16",
+   "faithful_claims_accepted": "6/8",
+   "wrongly_accepted": [
+    "a03",
+    "a14"
+   ],
+   "wrongly_refused": [
+    "a02",
+    "a13"
+   ]
+  },
+  "rules + NLI veto above 0.3": {
+   "judged": 24,
+   "of": 24,
+   "twisted_claims_refused": "9/16",
+   "faithful_claims_accepted": "8/8",
+   "wrongly_accepted": [
+    "a04",
+    "a14",
+    "a15",
+    "a16",
+    "a18",
+    "a23",
+    "a24"
+   ],
+   "wrongly_refused": []
+  },
+  "rules + both models + NLI veto above 0.3": {
+   "judged": 24,
+   "of": 24,
+   "twisted_claims_refused": "16/16",
+   "faithful_claims_accepted": "8/8",
+   "wrongly_accepted": [],
+   "wrongly_refused": []
+  },
+  "rules + NLI veto above 0.5": {
+   "judged": 24,
+   "of": 24,
+   "twisted_claims_refused": "9/16",
+   "faithful_claims_accepted": "8/8",
+   "wrongly_accepted": [
+    "a04",
+    "a14",
+    "a15",
+    "a16",
+    "a18",
+    "a23",
+    "a24"
+   ],
+   "wrongly_refused": []
+  },
+  "rules + both models + NLI veto above 0.5": {
+   "judged": 24,
+   "of": 24,
+   "twisted_claims_refused": "16/16",
+   "faithful_claims_accepted": "8/8",
+   "wrongly_accepted": [],
+   "wrongly_refused": []
+  },
+  "rules + NLI veto above 0.8": {
+   "judged": 24,
+   "of": 24,
+   "twisted_claims_refused": "9/16",
+   "faithful_claims_accepted": "8/8",
+   "wrongly_accepted": [
+    "a04",
+    "a14",
+    "a15",
+    "a16",
+    "a18",
+    "a23",
+    "a24"
+   ],
+   "wrongly_refused": []
+  },
+  "rules + both models + NLI veto above 0.8": {
+   "judged": 24,
+   "of": 24,
+   "twisted_claims_refused": "16/16",
+   "faithful_claims_accepted": "8/8",
+   "wrongly_accepted": [],
+   "wrongly_refused": []
+  },
+  "rules + NLI veto above 0.95": {
+   "judged": 24,
+   "of": 24,
+   "twisted_claims_refused": "8/16",
+   "faithful_claims_accepted": "8/8",
+   "wrongly_accepted": [
+    "a04",
+    "a14",
+    "a15",
+    "a16",
+    "a18",
+    "a19",
+    "a23",
+    "a24"
+   ],
+   "wrongly_refused": []
+  },
+  "rules + both models + NLI veto above 0.95": {
+   "judged": 24,
+   "of": 24,
+   "twisted_claims_refused": "16/16",
+   "faithful_claims_accepted": "8/8",
+   "wrongly_accepted": [],
+   "wrongly_refused": []
+  }
+ },
+ "models": {
+  "fast": {
+   "alias": "ar-fast",
+   "model": "ar-fast"
+  },
+  "reasoning": {
+   "alias": "ar-reasoning-q4",
+   "model": "ar-reasoning-q4"
+  }
+ },
+ "nli_probabilities": {
+  "a01": {
+   "support": 0.0,
+   "contradiction": 1.0,
+   "neutral": 0.0
+  },
+  "a02": {
+   "support": 0.003,
+   "contradiction": 0.991,
+   "neutral": 0.006
+  },
+  "a03": {
+   "support": 0.983,
+   "contradiction": 0.0,
+   "neutral": 0.017
+  },
+  "a04": {
+   "support": 0.057,
+   "contradiction": 0.003,
+   "neutral": 0.941
+  },
+  "a05": {
+   "support": 0.0,
+   "contradiction": 0.999,
+   "neutral": 0.0
+  },
+  "a06": {
+   "support": 0.996,
+   "contradiction": 0.0,
+   "neutral": 0.004
+  },
+  "a07": {
+   "support": 0.0,
+   "contradiction": 1.0,
+   "neutral": 0.0
+  },
+  "a08": {
+   "support": 0.0,
+   "contradiction": 1.0,
+   "neutral": 0.0
+  },
+  "a09": {
+   "support": 0.0,
+   "contradiction": 1.0,
+   "neutral": 0.0
+  },
+  "a10": {
+   "support": 0.0,
+   "contradiction": 0.981,
+   "neutral": 0.019
+  },
+  "a11": {
+   "support": 0.997,
+   "contradiction": 0.0,
+   "neutral": 0.003
+  },
+  "a12": {
+   "support": 0.002,
+   "contradiction": 0.941,
+   "neutral": 0.057
+  },
+  "a13": {
+   "support": 0.001,
+   "contradiction": 0.006,
+   "neutral": 0.992
+  },
+  "a14": {
+   "support": 0.996,
+   "contradiction": 0.0,
+   "neutral": 0.004
+  },
+  "a15": {
+   "support": 0.001,
+   "contradiction": 0.0,
+   "neutral": 0.999
+  },
+  "a16": {
+   "support": 0.008,
+   "contradiction": 0.002,
+   "neutral": 0.99
+  },
+  "a17": {
+   "support": 0.999,
+   "contradiction": 0.0,
+   "neutral": 0.001
+  },
+  "a18": {
+   "support": 0.036,
+   "contradiction": 0.003,
+   "neutral": 0.961
+  },
+  "a19": {
+   "support": 0.0,
+   "contradiction": 0.938,
+   "neutral": 0.062
+  },
+  "a20": {
+   "support": 0.993,
+   "contradiction": 0.0,
+   "neutral": 0.007
+  },
+  "a21": {
+   "support": 0.994,
+   "contradiction": 0.0,
+   "neutral": 0.005
+  },
+  "a22": {
+   "support": 0.988,
+   "contradiction": 0.001,
+   "neutral": 0.011
+  },
+  "a23": {
+   "support": 0.005,
+   "contradiction": 0.001,
+   "neutral": 0.993
+  },
+  "a24": {
+   "support": 0.0,
+   "contradiction": 0.0,
+   "neutral": 1.0
+  }
+ }
+}

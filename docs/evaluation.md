@@ -97,15 +97,50 @@ reorder. The model verifier matched 14 of 17 labels.
 One standard run of "Is Claude sabotaging my project?": 16 minutes, 437 results discovered, 35 sources retrieved,
 263 claims supported or partly, 4 of 5 questions covered, status partial (round limit).
 
+## With the local embedding, reranker and NLI models, 17 December 2026
+
+`BAAI/bge-m3`, `BAAI/bge-reranker-v2-m3` and `cross-encoder/nli-deberta-v3-base` on the CPU.
+`python scripts/run_evals.py --live --local-models`:
+
+| Retrieval on the frozen test split (17 queries) | recall@5 | MRR |
+| --- | --- | --- |
+| words only | 0.941 | 0.941 |
+| meaning only | 0.941 | 0.912 |
+| words + meaning | 0.941 | 0.912 to 0.941 (ties are broken differently between runs) |
+| words + meaning + reranker | 0.941 | 0.941 |
+
+This corpus cannot separate them, so they were also compared on the real library (5,561 passages): the 5 questions
+of one research run, 12 passages each, rated 0 to 3 by the reasoning model without knowing the setup. A model
+judge, not a person; the same setup differed by up to 0.2 between two passes.
+
+| Setup | Mean rating | Seconds per question |
+| --- | --- | --- |
+| words only | 1.58 | under 0.5 |
+| words + model rating | 1.90 | 6 |
+| words + meaning | 1.87 (1.67 in the first pass) | 1.5 |
+| words + meaning + reranker | 1.83 | 13 |
+| words + meaning + model rating (**used**) | 1.97 | 6 |
+| words + meaning + reranker + model rating | 2.03 | 20 |
+
+Speed on a Ryzen 9 9950X3D: `bfloat16` took embedding from 2.9 to 6.3 passages a second and reranking 50 passages
+from 18 to 8 s, with the same top 10.
+
+NLI: on the 24 adversarial cases, rules + both language models + NLI veto refused 16/16 twisted claims and accepted
+8/8 faithful ones, the same as without the veto. Rules + NLI alone refused 9/16 (rules alone 6/16). On the 17 labelled
+pairs of the main set it matched 10 labels on the quote alone and 15 on whole documents.
+
+One standard run of "Is Claude sabotaging my project?" with these models: 19 minutes, 4 of 5 questions covered,
+221 claims supported or partly, the NLI scored 218 and vetoed none. Its report lost the opening sentence of the
+direct answer to the sentence checker; after the fix, 5 of 5 replays kept it.
+
 ## Targets
 
-No speed-up or quality target from the specification is claimed. To measure them: start Studio, run with `--live`,
-configure the embedding and reranker models, add human-labelled tasks, and compare reports with the same
-`dataset_version`.
+No speed-up or quality target from the specification is claimed. To measure them properly, add human-labelled tasks
+and a harder retrieval corpus, and compare reports with the same `dataset_version`.
 
 ## Other checks
 
 | Suite | Result on 16 December 2026 |
 | --- | --- |
-| `pytest backend/tests` | 152 passed on 17 December (offline, fixtures) |
+| `pytest backend/tests` | 155 passed on 17 December (offline, fixtures) |
 | `npm run e2e` | 12 passed: 6 journeys on desktop and mobile viewports in Edge, with axe WCAG 2 A/AA checks |

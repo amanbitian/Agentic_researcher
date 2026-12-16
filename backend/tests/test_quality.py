@@ -4,7 +4,7 @@ import json
 import pytest
 from conftest import run_row
 
-from app.evidence.checks import numeric_problems
+from app.evidence.checks import needs_unit_conversion, numeric_problems
 from app.evidence.ledger import Ledger
 from app.evidence.meaning import definitions, meaning_problems, same_statement
 from app.evidence.quality import quality
@@ -167,3 +167,9 @@ def test_a_relevant_claim_that_meets_no_requirement_is_still_used(svc, start, dr
     from app.synthesis import writer
 
     assert writer.ranked_findings(svc, run["id"], 10)
+
+
+def test_the_classifier_is_skipped_only_where_units_must_be_converted():
+    assert needs_unit_conversion("The checkpoint is 1.5 GB.", "The checkpoint is 1500 MB.")
+    assert not needs_unit_conversion("The checkpoint is 1500 MB.", "The checkpoint is 1500 MB.")
+    assert not needs_unit_conversion("The checkpoint is 9 GB.", "The checkpoint is 1500 MB.")

@@ -1,6 +1,8 @@
 """Regression tests for retrieval: semantic triage, source trust and index rebuilding."""
 import json
 
+from app.config.settings import RetrievalSettings
+from app.orchestration.stages import model_rates_passages
 from app.ingest.parsers import parse_text
 from app.ingest.store import save_document
 
@@ -55,3 +57,10 @@ def test_the_rating_reorders_but_never_drops():
 
     assert blended_order(3, {0: 0, 1: 3, 2: 2}) == [1, 2, 0]
     assert blended_order(2, {}) == [0, 1]
+
+
+def test_a_switched_off_reranker_does_not_turn_off_the_model_rating():
+    assert model_rates_passages(RetrievalSettings(reranker_model="some/model", rerank=False))
+    assert not model_rates_passages(RetrievalSettings(reranker_model="some/model", rerank=True))
+    assert model_rates_passages(RetrievalSettings())
+    assert not model_rates_passages(RetrievalSettings(llm_rerank=False))

@@ -298,6 +298,7 @@ def write_section(svc, run_id: str, objective: dict, budget_limits: dict, *, can
         section["audit"]["removed"] = [r["problems"] for r in removed]
         return {**section, "input_hash": input_hash}
     drafted = len(kept)
+    before = [s for p in kept for s in SENTENCE_END.split(p["text"].strip()) if s]
     kept, reasons, checked = check_sentences(svc, Envelope(
         role="audit", tier="fast", run_id=run_id, task_id=task_id, max_output_tokens=1200,
         prompt_version=PROMPT_VERSION, cancelled=cancelled, budget=budget, aliases=role_aliases or {}),
@@ -310,6 +311,8 @@ def write_section(svc, run_id: str, objective: dict, budget_limits: dict, *, can
         section["audit"]["removed"] = [r["problems"] for r in removed] + [reasons] * drafted
         return {**section, "input_hash": input_hash}
     removed += [{"problems": reasons}] * (drafted - len(kept))
+    after = {s for p in kept for s in SENTENCE_END.split(p["text"].strip())}
+    dropped = [s for s in before if s not in after]  # kept so a reader or developer can check the checker
     # Disagreement must stay visible even if the writer skipped it.
     mentioned = {c for p in kept for c in p["claim_ids"]}
     for claim in own_included:
@@ -317,7 +320,7 @@ def write_section(svc, run_id: str, objective: dict, budget_limits: dict, *, can
             kept.append({"text": "Disputed: " + claim["proposition"], "claim_ids": [claim["id"]], "kind": "observation"})
     section = {"paragraphs": kept, "limitations": limitations,
                "audit": {"removed": [r["problems"] for r in removed], "assembly": "model",
-                         "sentences_removed": len(reasons)}}
+                         "sentences_removed": len(reasons), "removed_sentences": dropped}}
     svc.db.run("INSERT OR REPLACE INTO section_drafts (run_id,section_id,input_hash,content,created_at) "
                "VALUES (?,?,?,?,?)", (run_id, objective["id"], input_hash, dumps(section), now()))
     return {**section, "input_hash": input_hash}

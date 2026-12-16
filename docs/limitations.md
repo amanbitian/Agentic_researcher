@@ -7,8 +7,8 @@
    in what they return from one run to the next.
 2. **Other providers.** SearXNG, arXiv, OpenAlex, Crossref, GitHub and page fetches were used live. Semantic Scholar, Unpaywall,
    Europe PMC, Tavily and RSS were not. See `providers.md` for unverified terms.
-3. **Embedding, reranker and NLI models.** None are downloaded (several GB; needs your go-ahead). Dense, fusion,
-   rerank and NLI code has never run with real weights.
+3. **Embedding, reranker and NLI models** run on this machine's CPU only (Windows, Zen 5 with native bfloat16).
+   Not tried on a GPU, on Linux, or on a CPU without bfloat16, where indexing will be slower.
 4. **GPU behaviour.** Throughput at 1, 2 and 4 requests in flight was measured once per model
    (`evals/benchmarks/`); VRAM was not.
 5. **Experiment sandbox:** the container command and approval flow are tested; no container was ever run.
@@ -55,6 +55,12 @@
 - The UI needs a JavaScript build (`frontend/dist`); the API works without it.
 - Feedback acts narrowly: rejected statements are refused later and poorly rated sources rank lower. Nothing is
   trained or calibrated.
+- Indexing passages for search by meaning takes CPU time during a run: about 6 passages a second, roughly 3 to 4
+  minutes for a standard web run.
+- The NLI classifier is shown the quote alone. On whole passages it raised 9 false contradictions in 261; on quotes
+  it raised none, but it cannot then notice a contradiction that depends on the surrounding text.
+- The sentence checker is a small model and varies between runs. It removed "the evidence does not establish..."
+  from a direct answer until its instructions were changed; removed sentences are now kept in the section's audit.
 - A research run now makes about three times as many model calls as before (result rating, plan review, second
   opinions, sentence checks). One standard run took about 16 minutes and used 410k of 600k input tokens.
 - Status of each reported research-quality defect: `quality-fixes.md`.

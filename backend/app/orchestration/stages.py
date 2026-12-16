@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from app.db.database import dumps, now
-from app.evidence.checks import borrowed_names, numeric_problems
+from app.evidence.checks import borrowed_names, needs_unit_conversion, numeric_problems
 from app.evidence.meaning import definitions, meaning_problems, versions
 from app.evidence.quality import quality
 from app.inference.contracts import (CONFLICT, EXTRACTOR, FOLLOWUP, PLANNER, PROMPT_VERSION, VERIFIER,
@@ -462,6 +462,11 @@ def _rerank(ctx: Context, question: str, passages: list[dict], wanted: int) -> l
     return [pool[i] for i in blended_order(len(pool), scores)][:wanted]
 
 
+def model_rates_passages(cfg) -> bool:
+    """The language model orders passages unless a cross-encoder is both configured and switched on."""
+    return cfg.llm_rerank and not (cfg.rerank and cfg.reranker_model)
+
+
 def extract(ctx: Context) -> dict:
     objective = ctx.db.one("SELECT * FROM objectives WHERE id=?", (ctx.task["objective_id"],))
     ids, namespaces = run_source_versions(ctx.svc, ctx.run["id"], ctx.request)
@@ -473,7 +478,7 @@ def extract(ctx: Context) -> dict:
     ctx.svc.retriever.process_outbox(1000)
     query = retrieval_query(ctx.db, objective, ctx.run["id"], ctx.task["round"])
     cfg = ctx.svc.settings.retrieval
-    by_model = cfg.llm_rerank and not cfg.reranker_model
+    by_model = model_rates_passages(cfg)
     found = ctx.svc.retriever.search(query, namespaces=namespaces, source_version_ids=ids,
                                      limit=wanted * (2 if by_model else 1) + len(seen), per_family=4)
     passages = [p for p in found["results"] if p["id"] not in seen]
@@ -643,7 +648,11 @@ def verify(ctx: Context) -> dict:
                 ctx.db.run("UPDATE evidence SET relation=?,verification_id=? WHERE id=?",
                            (cached["result"], cached["id"], evidence["id"]))
                 continue
-            nli = svc.models.nli(window, claim["proposition"])
+            # The classifier cannot convert units: it calls "1.5 GB" against "1500 MB" a contradiction.
+            # It is given the quote alone: it learned from sentence pairs, and on whole passages it raised
+            # false contradictions against claims that repeated their quote.
+            nli = None if needs_unit_conversion(claim["proposition"], source) else svc.models.nli(
+                " ".join(evidence["quote"].split()), claim["proposition"])
             line = _terms_line(defined, f"{evidence['quote']} {window} {claim['proposition']}")
             pending[tier].append((claim, evidence, window, line, digest, nli, second))
 

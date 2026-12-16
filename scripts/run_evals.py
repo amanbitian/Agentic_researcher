@@ -140,7 +140,7 @@ def live_judgements(svc, pairs: list[dict]) -> dict:
 def model_reranked(svc, data: dict) -> dict:
     """Lexical candidates reordered by the configured fast model, as research runs do it."""
     _, doc_of = load_corpus(svc, data)
-    svc.settings.retrieval.mode = "lexical"
+    svc.settings.retrieval.mode, svc.settings.retrieval.rerank = "lexical", False
     rows, errors, started = {"dev": [], "test": []}, 0, time.perf_counter()
     for task in data["tasks"]:
         if task["category"] in ("parser_failure", "privacy") or not task["relevant"]:
@@ -200,12 +200,33 @@ def privacy_check(folder: str, task: dict) -> tuple[str, bool]:
         svc.db.close()
 
 
-def run(live: bool) -> dict:
+def nli_row(svc, pairs: list[dict]) -> list[str]:
+    """Does the classifier agree with the labels on claim/evidence pairs?"""
+    if not svc.settings.retrieval.nli_model:
+        return ["6b local NLI triage", "not run", "no NLI model configured (--local-models reads agentic.toml)"]
+    named = {"support": "supports", "contradiction": "contradicts", "neutral": "neutral"}
+    matched, false_support = 0, 0
+    for pair in pairs:
+        probabilities = svc.models.nli(pair["quote"], pair["claim"])  # the quote alone, as research runs do
+        if probabilities is None:
+            return ["6b local NLI triage", "not run", svc.models.errors.get("nli", "unavailable")]
+        verdict = named[max(probabilities, key=probabilities.get)]
+        matched += verdict == pair["label"]
+        false_support += verdict == "supports" and pair["label"] != "supports"
+    return ["6b local NLI triage", "measured",
+            f"{matched}/{len(pairs)} labels matched, {false_support} unsupported claims called supported"]
+
+
+def run(live: bool, local_models: bool = False) -> dict:
     data = json.loads(DATASET.read_text(encoding="utf-8"))
     gates = Gates()
     gates.add("test partition unchanged since it was frozen", data["test_hash"] == test_hash(data), test_hash(data)[:12])
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         svc = Services(settings_for(f"{folder}/corpus", fixture_mode=False, local_only=True))
+        if local_models:
+            mine = load_settings().retrieval
+            for name in ("embedding_model", "reranker_model", "nli_model", "device"):
+                setattr(svc.settings.retrieval, name, getattr(mine, name))
         version_of, doc_of = load_corpus(svc, data)
         tasks = data["tasks"]
 
@@ -259,6 +280,7 @@ def run(live: bool) -> dict:
         gates.all_of("numeric and unit traps are flagged", traps)
         gates.all_of("no numeric false alarms on supported claims", clean)
         gates.all_of("retracted evidence yields stale status", stale)
+        nli = nli_row(svc, pairs)
 
         families = {d: svc.db.scalar("SELECT s.family_id FROM sources s JOIN source_versions v ON v.source_id=s.id WHERE v.id=?", (v,))
                     for d, v in version_of.items()}
@@ -330,7 +352,7 @@ def run(live: bool) -> dict:
     ablation.append(rerank_row)
     ablation += [
         ["6a extraction grounding + deterministic checks", "measured", f"{sum(ok for _, ok in traps)}/{len(traps)} numeric traps flagged, {sum(ok for _, ok in rejected)}/{len(rejected)} fabricated quotes rejected"],
-        ["6b local NLI triage", "not run", "no NLI model configured" if not svc.settings.retrieval.nli_model else "not implemented in this harness"],
+        nli,
         live_row,
         ["7 adaptive planning + counter-evidence", "not run", "a rule-based stand-in cannot measure planning quality"],
         ["8 caches (retrieval only)", "measured", f"median query {statistics.median(lexical['cold_ms']):.2f} ms cold, {statistics.median(lexical['warm_ms']):.2f} ms warm"],
@@ -355,6 +377,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--live", action="store_true", help="use the configured Studio model as judge (loads a model)")
     parser.add_argument("--freeze", action="store_true")
+    parser.add_argument("--local-models", action="store_true",
+                        help="also measure the embedding, reranker and NLI models named in agentic.toml")
     args = parser.parse_args()
     if args.freeze:
         text = DATASET.read_text(encoding="utf-8")
@@ -362,7 +386,7 @@ def main() -> int:
         DATASET.write_text(text.replace(f'"test_hash": "{data["test_hash"]}"', f'"test_hash": "{test_hash(data)}"', 1), encoding="utf-8")
         print("frozen", test_hash(data))
         return 0
-    report = run(args.live)
+    report = run(args.live, args.local_models)
     folder = ROOT / "evals" / "reports"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{report['created_at'].replace(':', '').replace('+0000', 'Z')}.json"

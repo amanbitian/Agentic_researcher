@@ -12,4 +12,4 @@ python-multipart==0.0.34
 defusedxml==0.7.1
 pytest==9.1.1
 # Optional, for dense retrieval and reranking (see docs/operations.md):
-# sentence-transformers
+# requirements-models.txt

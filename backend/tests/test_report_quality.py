@@ -101,3 +101,12 @@ def test_the_writer_is_told_which_claims_are_opinions(svc, start, drive, hooks):
     writer.write_section(svc, run["id"], {**objective, "id": objective["id"]},
                          coordinator.run_limits(run_row(svc, run["id"])), cancelled=lambda: False)
     assert any(b"so say whose" in r.content for r in hooks.requests)
+
+
+def test_removed_sentences_are_recorded(svc, start, drive):
+    run = start()
+    drive()
+    objective = svc.db.one("SELECT * FROM objectives WHERE run_id=? ORDER BY ord LIMIT 1", (run["id"],))
+    drafts = [json.loads(r["content"]) for r in svc.db.all("SELECT content FROM section_drafts WHERE run_id=?", (run["id"],))]
+    assert objective and drafts
+    assert all("removed_sentences" in d["audit"] for d in drafts if d["audit"]["assembly"] == "model")

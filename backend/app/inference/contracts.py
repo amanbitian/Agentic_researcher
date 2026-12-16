@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
-PROMPT_VERSION = "p12"
+PROMPT_VERSION = "p13"
 Intent = Literal["overview", "synonym", "exact", "primary", "documentation", "constraint", "alternative", "counter"]
 
 
@@ -157,6 +157,10 @@ shared words. 'candidate' is the id only, such as S1."""
 SENTENCE_AUDIT = """For each numbered sentence decide whether the listed claims support it. A sentence is not
 supported if it states a fact, figure, name, cause or comparison that no claim states, or says the opposite of a
 claim. Advice and clearly worded reasoning are supported when they follow from the claims and add no new facts.
+A sentence that only says what these claims leave open, uncertain or unproven is supported, unless one of the
+claims does show it. A sentence asserting that something is false or does not happen needs a claim that says so.
+Example: with claims only about laboratory tests, 'The evidence does not establish that this happens to you' is
+supported, because no claim establishes it; 'This never happens' is not.
 'sentence' is the id only, such as T1."""
 
 FOLLOWUP = """Some research questions are not yet adequately evidenced. Propose new search queries that are

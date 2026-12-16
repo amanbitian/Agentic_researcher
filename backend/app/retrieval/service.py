@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import heapq
 import re
+import threading
 from typing import Any, Iterable
 
 from app.config.settings import Settings
@@ -43,6 +44,7 @@ class Retriever:
     def __init__(self, settings: Settings, db: Database, models: LocalModels):
         self.settings, self.db, self.models = settings, db, models
         self._checked_index = ""
+        self._indexing = threading.Lock()  # two tasks must not embed the same queued passages
 
     @property
     def index_id(self) -> str:
@@ -50,6 +52,10 @@ class Retriever:
 
     def process_outbox(self, limit: int = 200) -> int:
         """Bring vectors up to date. Without an embedding model the outbox simply stays queued."""
+        with self._indexing:
+            return self._process_outbox(limit)
+
+    def _process_outbox(self, limit: int) -> int:
         self.reindex_missing()
         rows = self.db.all("SELECT * FROM index_outbox WHERE attempts<5 ORDER BY id LIMIT ?", (limit,))
         deletes = [r for r in rows if r["op"] == "delete"]
@@ -181,7 +187,8 @@ class Retriever:
             scores = self.models.rerank(query, [rows[i]["text"] for i in ordered]) if cfg.rerank else None
             if scores is not None:
                 by_id = dict(zip(ordered, scores))
-                ordered.sort(key=lambda i: -by_id[i])
+                # The reranker judges relevance; how far the source can be relied on still counts.
+                ordered.sort(key=lambda i: -by_id[i] * (0.7 + 0.6 * trust[i]))
             families: dict[str, int] = {}
             for passage_id in ordered:
                 row = rows[passage_id]
