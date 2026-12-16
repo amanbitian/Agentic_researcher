@@ -7,6 +7,7 @@ are in `limitations.md`.
 | --- | --- | --- |
 | Only inference path is Studio; typed envelopes, bounded queues (1) | `inference/gateway.py` | `test_no_model_means_unavailable_never_a_fallback`, `test_context_budget_and_cancellation`, `test_headers_protect_privacy_and_thinking_is_off` |
 | Schema validation, corrective retry, escalation (1) | gateway `complete` | `test_invalid_output_is_corrected_then_escalated`, `test_unsupported_response_format_is_dropped`, `test_truncated_stream_is_not_accepted` |
+| Optional Studio start that cannot end processes | `inference/studio.py` | `test_studio.py`; used live |
 | Do not disturb Studio's models (1) | `release_loaded` | `test_releases_only_models_it_caused_to_load` |
 | Durable tasks, leases, idempotency (1) | `orchestration/queue.py`, `worker.py` | `test_crashed_worker_lease_is_reclaimed_without_duplicates`, `test_crash_between_artifact_and_commit_is_retried`, `test_restart_persists_state`, `test_idempotency_key` |
 | Pause, resume, cancel, retry, partial report (1) | `orchestration/runs.py`, `coordinator.py` | `test_pause_*`, `test_cancel_*`, `test_retry_after_failed_stage`, `test_model_unavailable_pauses_without_consuming_attempts` |

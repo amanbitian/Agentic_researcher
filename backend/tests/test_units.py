@@ -188,3 +188,44 @@ def test_status_policy():
     assert decide(["unverified"], False)[0] == "unverified"
     assert decide(["supports"], True)[0] == "stale"
     time.sleep(0)
+
+
+def test_off_topic_results_are_recognised_from_the_shared_query_words():
+    from app.orchestration.coordinator import relevance, subject_terms
+
+    subject = subject_terms(["portable monitor specifications", "portable monitor problems", "portable monitors USB-C"])
+    assert subject == {"portable", "monitor"}
+    assert relevance(subject, "Best portable monitors", "") > relevance(subject, "Display guide", "a portable monitor") > 0
+    assert relevance(subject, "Blockchain storage trade-offs", "on-chain costs") == 0
+    assert relevance(set(), "anything", "") == 1.0
+
+
+def test_model_output_must_name_claims_by_id_not_by_text():
+    import pytest
+    from pydantic import ValidationError
+
+    from app.inference.contracts import Verdict
+
+    assert Verdict(claim="K2", verdict="supports").claim == "K2"
+    with pytest.raises(ValidationError):
+        Verdict(claim="LCD panels need a backlight.", verdict="supports")
+
+
+def test_quotes_match_across_pdf_line_break_hyphenation():
+    from app.evidence.checks import locate_quote
+
+    text = "Whereas OLEDs are often fa- voured in dark- mode use, a PDF-based re-\nport says."
+    span = locate_quote("OLEDs are often favoured in dark-mode use", text)
+    assert span and text[span[0]:span[1]] == "OLEDs are often fa- voured in dark- mode use"
+    assert locate_quote("a PDF-based report says", text)
+    assert locate_quote("OLEDs are rarely favoured", text) is None
+    assert locate_quote("values from 5-7 units here", "values from 57 units here") is None
+
+
+def test_internal_claim_ids_are_removed_from_report_prose():
+    from app.synthesis.writer import strip_labels
+
+    labels = {"C1", "C2", "C12"}
+    assert strip_labels("LCDs win at high brightness [C1, C2].", labels) == "LCDs win at high brightness."
+    assert strip_labels("Peak was 1,000 cd/m2 (C12) on a USB-C port.", labels) == "Peak was 1,000 cd/m2 on a USB-C port."
+    assert strip_labels("Vitamin (C9) stays.", labels) == "Vitamin (C9) stays."

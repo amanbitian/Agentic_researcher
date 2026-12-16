@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from typing import Any
 
 from app.db.database import dumps, now
@@ -44,6 +45,14 @@ def audit_paragraph(paragraph: dict, by_id: dict[str, dict]) -> list[str]:
         if words and len(words & set(terms(support))) / len(words) < 0.35:
             problems.append("wording is not backed by the cited claims")
     return problems
+
+
+def strip_labels(text: str, labels: set[str]) -> str:
+    """Models sometimes write the internal claim ids into the prose; citations are added by the renderer."""
+    ids = "|".join(sorted(labels, key=len, reverse=True))
+    if not ids:
+        return text
+    return re.sub(rf"\s*[\[(]\s*(?:{ids})(?:\s*(?:[,;&]|and)\s*(?:{ids}))*\s*[\])]", "", text).strip()
 
 
 def deterministic_section(packet: list[dict], note: str) -> dict[str, Any]:
@@ -97,10 +106,14 @@ def write_section(svc, run_id: str, objective: dict, budget_limits: dict, *, can
         kept, removed = [], []
         for paragraph in result.paragraphs:
             item = paragraph.model_dump()
+            item["text"] = strip_labels(item["text"], set(included))
             item["claim_ids"] = [included[c]["id"] for c in item["claim_ids"] if c in included]
             problems = audit_paragraph(item, by_id)
             (removed if problems else kept).append({**item, "problems": problems} if problems else item)
-        return kept, result.limitations, removed
+        limitations = [strip_labels(line, set(included)) for line in result.limitations]
+        # A limitation that still talks about an internal id means nothing to a reader.
+        limitations = [line for line in limitations if not set(re.findall(r"\bC\d{1,2}\b", line)) & set(included)]
+        return kept, limitations, removed
 
     try:
         kept, limitations, removed = draft("")

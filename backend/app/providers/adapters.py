@@ -8,6 +8,7 @@ from typing import Any
 from defusedxml import ElementTree
 
 from app.providers.base import Adapter, ProviderError, ProviderHub, Record
+from app.retrieval.service import terms
 
 
 def clean(value: Any, limit: int = 1000) -> str:
@@ -50,9 +51,9 @@ class Arxiv(Adapter):
 
     @guarded
     def search(self, query: str, limit: int) -> list[Record]:
-        words = re.findall(r"[\w\-.]+", query)[:12]
+        words = terms(query)[:3]  # every word must match, so keep only the leading subject words
         xml = self.request("GET", self.config.base_url, params={
-            "search_query": " AND ".join(f"all:{w}" for w in words[:6]), "start": 0, "max_results": limit,
+            "search_query": " AND ".join(f"all:{w}" for w in words), "start": 0, "max_results": limit,
             "sortBy": "relevance"}).content
         ns = {"a": "http://www.w3.org/2005/Atom", "x": "http://arxiv.org/schemas/atom"}
         out = []
@@ -137,7 +138,7 @@ class GitHub(Adapter):
         if self.key:
             headers["Authorization"] = f"Bearer {self.key}"
         data = self.request("GET", self.config.base_url + "/search/repositories", headers=headers,
-                            params={"q": query[:250], "per_page": min(limit, 30)}).json()
+                            params={"q": " ".join(terms(query)[:4]), "per_page": min(limit, 30)}).json()
         return [Record(self.name, query, i + 1, url=r["html_url"], title=clean(r.get("full_name")),
                        snippet=clean(r.get("description")), published=clean(r.get("updated_at"), 10),
                        source_type="repository") for i, r in enumerate(data["items"])]
@@ -151,7 +152,7 @@ class HuggingFace(Adapter):
     def search(self, query: str, limit: int) -> list[Record]:
         headers = {"Authorization": f"Bearer {self.key}"} if self.key else {}
         data = self.request("GET", self.config.base_url + "/api/models", headers=headers,
-                            params={"search": query[:100], "limit": min(limit, 20)}).json()
+                            params={"search": " ".join(terms(query)[:2]), "limit": min(limit, 20)}).json()
         return [Record(self.name, query, i + 1, url=f"https://huggingface.co/{m['id']}", title=clean(m["id"]),
                        snippet=clean(", ".join(m.get("tags", [])[:12])), source_type="model_card")
                 for i, m in enumerate(data)]

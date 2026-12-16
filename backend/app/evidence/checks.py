@@ -9,7 +9,7 @@ import statistics
 import unicodedata
 
 TRANSLATE = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-",
-                           "—": "-", "−": "-", " ": " "})
+                           "—": "-", "−": "-", "\u00ad": None, " ": " "})
 
 
 def _folded(text: str) -> tuple[str, list[int]]:
@@ -28,7 +28,18 @@ def _folded(text: str) -> tuple[str, list[int]]:
                 pending = False
             out.append(part.lower())
             index.append(position)
-    return "".join(out), index
+    # PDF lines break words ("fa- voured"), so a hyphen between letters is ignored on both sides of a match.
+    keep: list[int] = []
+    i = 0
+    while i < len(out):
+        if out[i] == "-" and keep and out[keep[-1]].isalpha():
+            j = i + 2 if i + 1 < len(out) and out[i + 1] == " " else i + 1
+            if j < len(out) and out[j].isalpha():
+                i = j
+                continue
+        keep.append(i)
+        i += 1
+    return "".join(out[k] for k in keep), [index[k] for k in keep]
 
 
 def locate_quote(quote: str, text: str) -> tuple[int, int] | None:

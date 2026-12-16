@@ -45,7 +45,7 @@ def blocks(data: dict) -> list[tuple[str, str]]:
         out.append(("ref", f"[{ref['number']}] {ref['title']}. {ref['source_type']}; published "
                            f"{ref['published_at'] or 'date unknown'}; retrieved {ref['fetched_at'][:10]}"
                            f"{'; ' + ', '.join(flags) if flags else ''}. {link}"))
-        for quote in ref["quotes"][:4]:
+        for quote in list({(q["start"], q["end"]): q for q in ref["quotes"]}.values())[:4]:  # two claims can share a quote
             where = f"p. {quote['page']}" if quote["page"] else (quote["section"] or f"chars {quote['start']}-{quote['end']}")
             out.append(("quote", f"\u201c{quote['quote'][:400]}\u201d ({where})"))
     return out

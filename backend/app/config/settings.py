@@ -30,6 +30,11 @@ class InferenceSettings(Strict):
     send_no_history: bool = True  # ask Studio not to archive prompt content
     allow_remote_endpoint: bool = False
     release_models_we_loaded: bool = True
+    # Start an installed Dual GPU Studio with the app. File-only: these choose a program to run.
+    autostart: bool = False
+    studio_dir: str = ""
+    studio_config: str = ""  # a Studio TOML owned by this app
+    studio_python: str = ""  # empty = the base interpreter of this environment
 
 
 class ProviderSettings(Strict):
@@ -132,7 +137,9 @@ class Settings(Strict):
 # Only these may change through the API; paths, network binding and remote trust need the file.
 EDITABLE = {"local_only", "timezone", "import_roots", "disk_limit_mb", "inference", "providers",
             "retrieval", "fetch", "experiments"}
-NOT_EDITABLE_NESTED = {("inference", "allow_remote_endpoint"), ("inference", "base_url_remote")}
+NOT_EDITABLE_NESTED = {("inference", "allow_remote_endpoint"), ("inference", "base_url_remote"),
+                       ("inference", "autostart"), ("inference", "studio_dir"), ("inference", "studio_config"),
+                       ("inference", "studio_python")}
 
 
 def deep_merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:

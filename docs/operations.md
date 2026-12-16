@@ -10,7 +10,30 @@ Keys go in the environment or `data/secrets.env` (see `.env.example`). They are 
 
 ## Dual GPU Studio
 
-The app is a client of an already running Studio service; it does not start, stop or configure it.
+The app is a client of Studio. By default you start Studio yourself; it can also start it for you.
+
+### Let the app start Studio
+
+Copy `deploy/studio/agentic.dual_gpu.example.toml`, set your paths, GPUs and two models (`ar-reasoning`,
+`ar-fast`), then in `agentic.toml`:
+
+```toml
+[inference]
+autostart = true
+studio_dir = "C:/path/to/Dual_gpu_setup"
+studio_config = "C:/path/to/your/agentic.dual_gpu.toml"
+fast_alias = "ar-fast"
+reasoning_alias = "ar-reasoning"
+default_context_window = 32768
+max_concurrency_per_alias = 2
+```
+
+At start-up `scripts/serve.py` runs Studio's own launcher if nothing is listening. A Studio that is already
+running is left as it is. The app refuses a Studio config unless `cleanup_ports_on_start` and `kill_busy_ports`
+are both `false`, so starting it never ends other processes. Studio keeps running after the app exits; stop it
+from its Service page. These four settings can only be set in the file.
+
+### Or start it yourself
 
 1. Start Studio the way you normally do (its `launch_service.py --start --config <your toml>`).
 2. Load the models you want, or let Studio load them on demand.

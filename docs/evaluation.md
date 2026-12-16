@@ -37,6 +37,21 @@ citation grounding, frozen split).
 A recall of 1.00 on 33 short documents means the corpus is easy, not that retrieval is solved. For unanswerable
 questions lexical search still returned up to two passages: abstaining depends on verification, not retrieval.
 
+## Live runs, 16 December 2026
+
+Qwen3.8-27B (reasoning, R9700) and Qwen3.5-9B (fast, RX 9070 XT), keyless scholarly APIs, no web search.
+These are single runs, not benchmarks.
+
+| Question | Outcome |
+| --- | --- |
+| Portable monitor buying guide | No relevant evidence in scholarly sources; reported as partial, nothing invented |
+| SpeedyBee AIO wiring diagram | Same: nothing found, reported as partial |
+| OLED vs IPS LCD for a portable monitor | Completed with cited sections; 55 claims, all judged supported |
+
+Defects found only by live runs, now fixed and covered by tests: verdicts dropped because the model returned
+claim text instead of ids; quotes rejected over PDF line-break hyphenation; internal claim ids in report prose;
+over-strict arXiv, GitHub and Hugging Face queries; off-topic pages fetched.
+
 ## Targets
 
 No speed-up or quality target from the specification is claimed. To measure them: start Studio, run with `--live`,
@@ -47,5 +62,5 @@ configure the embedding and reranker models, add human-labelled tasks, and compa
 
 | Suite | Result on 16 December 2026 |
 | --- | --- |
-| `pytest backend/tests` | 80 passed (offline, fixtures) |
+| `pytest backend/tests` | 91 passed (offline, fixtures) |
 | `npm run e2e` | 12 passed: 6 journeys on desktop and mobile viewports in Edge, with axe WCAG 2 A/AA checks |

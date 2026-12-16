@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 import httpx  # noqa: E402
 
 from app import fixtures  # noqa: E402
-from app.config.settings import load_settings  # noqa: E402
+from app.config.settings import Settings, load_settings  # noqa: E402
 from app.evidence.checks import locate_quote, numeric_problems  # noqa: E402
 from app.inference.contracts import VERIFIER, Verdicts  # noqa: E402
 from app.inference.gateway import Envelope, untrusted  # noqa: E402
@@ -49,8 +49,9 @@ def test_hash(data: dict) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
-def settings_for(folder: str, **changes):
-    base = load_settings()
+def settings_for(folder: str, *, local_config: bool = False, **changes):
+    # Offline results must not depend on this machine's agentic.toml; only the live judge reads it.
+    base = load_settings() if local_config else Settings()
     settings = base.model_copy(deep=True, update={"data_dir": folder, **changes})
     for provider in settings.providers.values():
         provider.min_interval_seconds = 0
@@ -271,7 +272,7 @@ def run(live: bool) -> dict:
         live_row = ["6c local LLM verifier", "not run", "start with --live and a running Studio"]
         live_table = None
         if live:
-            judge = Services(settings_for(f"{folder}/live", fixture_mode=False, local_only=True))
+            judge = Services(settings_for(f"{folder}/live", local_config=True, fixture_mode=False, local_only=True))
             outcome = live_judgements(judge, pairs)
             judge.gateway.release_loaded()
             judge.db.close()

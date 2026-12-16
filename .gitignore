@@ -14,3 +14,4 @@ agentic.toml
 !.env.example
 *.pem
 .claude/
+/reports/

@@ -8,6 +8,11 @@ from app.db.database import dumps, new_id, now
 from app.evidence.ledger import ADMISSIBLE
 
 
+def short_title(goal: str, limit: int = 200) -> str:
+    goal = " ".join(goal.split())
+    return goal if len(goal) <= limit else goal[:limit].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+
+
 def publish(svc, run_id: str, sections: list[dict], *, status: str, limitations: list[str], audit: dict,
             note: str = "") -> dict[str, Any]:
     """sections: [{section_id, title, objective_id, paragraphs, limitations, input_hash}]"""
@@ -16,7 +21,7 @@ def publish(svc, run_id: str, sections: list[dict], *, status: str, limitations:
     with db.tx():
         report = db.one("SELECT * FROM reports WHERE run_id=?", (run_id,))
         if report is None:
-            report = {"id": new_id("rep"), "run_id": run_id, "title": run["goal"][:200],
+            report = {"id": new_id("rep"), "run_id": run_id, "title": short_title(run["goal"]),
                       "template": json.loads(run["request"]).get("template", "research"), "created_at": now()}
             db.insert("reports", report)
         version = 1 + (db.scalar("SELECT COALESCE(MAX(version),0) FROM report_versions WHERE report_id=?",

@@ -8,6 +8,7 @@ from pathlib import Path
 import uvicorn
 
 from app.config.settings import LOOPBACK_HOSTS
+from app.inference.studio import StudioStartError, ensure_studio
 from app.main import create_app
 from app.observability.events import configure_logging
 from app.services import Services
@@ -20,10 +21,18 @@ def main() -> None:
     args = parser.parse_args()
     if args.fixture:
         os.environ["AR_FIXTURE_MODE"] = "1"
+        os.environ.setdefault("AR_CONFIG", os.devnull)  # demo runs ignore your agentic.toml
         os.environ.setdefault("AR_DATA_DIR", str(Path(__file__).resolve().parents[2] / "data-fixture"))
     configure_logging()
     svc = Services()
     app = create_app(svc)
+    try:
+        studio = ensure_studio(svc.settings)
+        if studio != "off":
+            print(f"  Dual GPU Studio: {studio}", flush=True)
+    except StudioStartError as exc:
+        # The workbench still opens; runs pause until a model is available.
+        print(f"  Dual GPU Studio: {exc}", flush=True)
     worker = None
     if not args.no_worker:
         worker = subprocess.Popen([sys.executable, "-m", "app.worker"], cwd=Path(__file__).resolve().parents[1],

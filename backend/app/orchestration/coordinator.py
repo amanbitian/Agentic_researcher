@@ -3,6 +3,7 @@ plan -> search -> fetch -> extract -> verify -> assess -> (search ...) -> synthe
 from __future__ import annotations
 
 import json
+from collections import Counter
 
 from app.db.database import dumps, new_id, now
 from app.observability.events import emit
@@ -61,6 +62,26 @@ def _start_search(svc, run: dict, limits: dict) -> int:
     return add_queries(svc, run, queries, run["round"], cap)
 
 
+def _words(text: str) -> set[str]:
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in terms(text)}
+
+
+def subject_terms(queries: list[str]) -> set[str]:
+    """Words most of the run's queries share: what the investigation is about."""
+    if len(queries) < 2:
+        return set()
+    counts = Counter(word for query in queries for word in _words(query))
+    return {word for word, n in counts.items() if n >= 0.6 * len(queries)}
+
+
+def relevance(subject: set[str], title: str, body: str) -> float:
+    """0 = shares no subject word, so not worth a download; matches in the title count double."""
+    if not subject:
+        return 1.0
+    heading = _words(title)
+    return (len(subject & (heading | _words(body))) + len(subject & heading)) / len(subject)
+
+
 def _start_fetch(svc, run: dict, limits: dict) -> int:
     rows = svc.db.all(
         "SELECT r.candidate_key,q.objective_id,SUM(1.0/(60+r.rank)) AS score,MAX(q.intent='primary') AS prim,"
@@ -68,9 +89,18 @@ def _start_fetch(svc, run: dict, limits: dict) -> int:
         "WHERE r.run_id=? AND r.fetch_status='discovered' GROUP BY r.candidate_key,q.objective_id", (run["id"],))
     done = {json.loads(r["payload"]).get("candidate_key") for r in
             svc.db.all("SELECT payload FROM tasks WHERE run_id=? AND kind='fetch'", (run["id"],))}
+    subject = subject_terms([q["text"] for q in svc.db.all("SELECT text FROM queries WHERE run_id=?", (run["id"],))])
+    fit: dict[str, float] = {}
+    for found in svc.db.all("SELECT candidate_key,title,snippet,record FROM search_results WHERE run_id=?", (run["id"],)):
+        body = f"{found['snippet'] or ''} {json.loads(found['record']).get('abstract', '')}"
+        key = found["candidate_key"]
+        fit[key] = max(fit.get(key, 0.0), relevance(subject, found["title"] or "", body))
+    off_topic = {r["candidate_key"] for r in rows if not fit[r["candidate_key"]]} - done
+    if off_topic:
+        emit(svc.db, run["id"], "off_topic_results_skipped", count=len(off_topic), subject=sorted(subject))
     by_objective: dict[str, list] = {}
-    for row in sorted(rows, key=lambda r: (-(r["score"] * (1 + 0.15 * r["prim"] + 0.1 * (r["providers"] - 1))), r["candidate_key"])):
-        if row["candidate_key"] not in done:
+    for row in sorted(rows, key=lambda r: (-fit[r["candidate_key"]], -(r["score"] * (1 + 0.15 * r["prim"] + 0.1 * (r["providers"] - 1))), r["candidate_key"])):
+        if row["candidate_key"] not in done | off_topic:
             by_objective.setdefault(row["objective_id"], []).append(row["candidate_key"])
     remaining = int(Budget(svc.db, run["id"], limits).remaining("sources"))
     rounds_left = max(1, int(limits["rounds"]) - run["round"])

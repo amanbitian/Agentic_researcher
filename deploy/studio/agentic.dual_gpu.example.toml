@@ -1,0 +1,75 @@
+# Dual GPU Studio profile used only by Agentic Researcher (inference.studio_config).
+# Copy it, then set paths, lanes and models for your machine. It never ends other processes:
+# the app refuses to start Studio unless both port-cleanup switches are false.
+[project]
+name = "agentic-researcher"
+host = "127.0.0.1"
+cleanup_ports_on_start = false
+start_timeout_seconds = 900
+store_chat_history = false
+internet_traffic_enabled = false
+coding_agent_enabled = false
+agent_jobs_enabled = false
+data_dir = "C:/path/to/agentic-researcher/data/studio/chat_runs"
+log_dir = "C:/path/to/agentic-researcher/data/studio/runs"
+
+[discovery]
+lmstudio_home = "~/.lmstudio"
+models_dir = "C:/path/to/models"
+# backend_server_binaries = { rocm = "C:/path/to/llama-server.exe" }
+
+[policy]
+vram_safety_fraction = 0.90
+ctx_min = 16384
+ctx_mid = 32768
+ctx_max = 65536
+reasoning_mode = "off"
+reasoning_budget = 0
+cache_reuse = 256
+flash_attn = "auto"
+gpu_layers = 999
+parallel = 1
+no_mmproj = true
+jinja = true
+kill_busy_ports = false
+load_mode = "none"
+cache_ram_mib = 0
+vram_admission = true
+vram_headroom_gb = 1.0
+auto_load_models = true
+
+[[lanes]]
+key = "r9700"
+display = "AMD Radeon AI PRO R9700"
+match = "R9700"
+vram_gb = 32
+port = 8081
+backend = "rocm"
+
+[[lanes]]
+key = "9070xt"
+display = "AMD Radeon RX 9070 XT"
+match = "9070 XT"
+vram_gb = 16
+port = 8082
+backend = "rocm"
+
+# Reasoning role: planning, verification, synthesis.
+[[models]]
+name = "ar-reasoning"
+path = "lmstudio-community/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q4_K_M.gguf"
+size_gb = 15.7
+ctx_size = 65536
+parallel = 2
+extra_args = ["--kv-unified"]
+pin_lane = "r9700"
+
+# Fast role: extraction and triage.
+[[models]]
+name = "ar-fast"
+path = "lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf"
+size_gb = 5.6
+ctx_size = 32768
+parallel = 2
+extra_args = ["--kv-unified"]
+pin_lane = "9070xt"

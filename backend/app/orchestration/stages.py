@@ -383,7 +383,10 @@ def verify(ctx: Context) -> dict:
                     ctx.event("verification_skipped", reason=str(exc)[:200])
                     continue
                 raise
-            verdicts = {v.claim.strip("[] "): v for v in result.verdicts}
+            verdicts = {v.claim: v for v in result.verdicts}
+            missing = sum(1 for n in range(1, len(batch) + 1) if f"K{n}" not in verdicts)
+            if missing:  # never silent: these claims stay unverified
+                ctx.event("verification_skipped", reason=f"the model returned no verdict for {missing} of {len(batch)} claims")
             for number, (claim, evidence, _, digest, nli) in enumerate(batch, start=1):
                 verdict = verdicts.get(f"K{number}")
                 if verdict is None:
