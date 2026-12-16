@@ -90,6 +90,18 @@ def numeric_problems(claim: str, evidence: str) -> list[str]:
     return problems
 
 
+def borrowed_names(claim: str, question: str, evidence: str) -> list[str]:
+    """A product or model name the claim took from the question although its source never says it.
+
+    Small models attach the name being asked about to whatever page they are reading, so one board's figures
+    are reported as another's. Only name-like words (AIO, SpeedyBee) are checked.
+    """
+    found = evidence.lower()
+    names = set(re.findall(r"\b(?:[A-Z]{3,}|[A-Za-z]*[a-z][A-Z][A-Za-z]*)\b", question))
+    return [f"'{name}' comes from the question; the source does not say it" for name in sorted(names)
+            if re.search(rf"\b{name}\b", claim, re.I) and name.lower() not in found]
+
+
 def relative_change(old: float, new: float) -> float:
     if old == 0:
         raise ValueError("relative change from zero is undefined")

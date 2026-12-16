@@ -39,8 +39,10 @@ questions lexical search still returned up to two passages: abstaining depends o
 
 ## Live runs, 16 December 2026
 
-Qwen3.8-27B (reasoning, R9700) and Qwen3.5-9B (fast, RX 9070 XT), keyless scholarly APIs, no web search.
+Qwen3.8-27B (reasoning, R9700) and Qwen3.5-9B (fast, RX 9070 XT), keyless APIs.
 These are single runs, not benchmarks.
+
+Scholarly APIs only:
 
 | Question | Outcome |
 | --- | --- |

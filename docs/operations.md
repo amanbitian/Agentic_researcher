@@ -47,7 +47,10 @@ when Studio is back. There is no fallback to any other model server.
 
 ## Search providers
 
-General web search needs a SearXNG instance with the JSON format enabled (`deploy/compose.yml`). Without it,
+General web search needs a SearXNG instance with the JSON format enabled (`deploy/compose.yml`). To run the
+bundled one, create `deploy/.env` with `SEARXNG_TAG=` (an image tag) and `SEARXNG_SECRET=` (a long random
+string), then `docker compose -f deploy/compose.yml up -d searxng`. It listens on `127.0.0.1:8888` only and does
+not restart with Docker unless you change `restart` in the compose file. Without it,
 runs use the scholarly and code APIs only. Enable, disable, cap and test providers in Settings. Paid plans are
 not supported. See `providers.md`.
 

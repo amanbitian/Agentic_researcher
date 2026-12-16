@@ -2,18 +2,18 @@
 
 ## Not verified (needs your machine, account or permission)
 
-1. **General web search.** SearXNG has not run: Docker Desktop on the test machine failed to start. Without it
-   only scholarly and code APIs are searched, which found nothing about consumer or hobby hardware.
-2. **Other providers.** arXiv, OpenAlex, Crossref and page fetches were used live. Semantic Scholar, Unpaywall,
+1. **General web search** needs SearXNG. Without it only scholarly and code APIs are searched, which found
+   nothing about consumer or hobby hardware. It ran live in Docker Desktop on Windows; its search engines vary
+   in what they return from one run to the next.
+2. **Other providers.** SearXNG, arXiv, OpenAlex, Crossref, GitHub and page fetches were used live. Semantic Scholar, Unpaywall,
    Europe PMC, Tavily and RSS were not. See `providers.md` for unverified terms.
 3. **Embedding, reranker and NLI models.** None are downloaded (several GB; needs your go-ahead). Dense, fusion,
    rerank and NLI code has never run with real weights.
 4. **GPU behaviour.** Research runs completed on both GPUs, but throughput, VRAM and concurrency were not
    measured.
-5. **SearXNG** and the compose file: not run (Docker engine was stopped).
-6. **Experiment sandbox:** the container command and approval flow are tested; no container was ever run.
-7. **Ubuntu and WSL2, the systemd unit, LAN/TLS mode:** not tried. Only Windows 11 was tested.
-8. **Evaluation labels** are AI-written and unreviewed; several ablation rows are not measured.
+5. **Experiment sandbox:** the container command and approval flow are tested; no container was ever run.
+6. **Ubuntu and WSL2, the systemd unit, LAN/TLS mode:** not tried. Only Windows 11 was tested.
+7. **Evaluation labels** are AI-written and unreviewed; several ablation rows are not measured.
 
 ## Differences from the specification
 
@@ -26,9 +26,15 @@
 
 ## Behavioural limits
 
-- Source quality is not judged: a student journal counts like any other source.
-- "Supported" means the model agreed that the quote supports the claim. In live runs it rejected none, so do not
-  read it as independent confirmation. It does not mean the source is right.
+- Source quality is not judged: a shop listing or an auto-generated component page counts like any other source.
+- "Supported" means the model agreed that the quote supports the claim. It rejects little, so do not read it as
+  independent confirmation. It does not mean the source is right.
+- **Similar products get mixed.** A report can gather facts about several variants of a board or model. A rule
+  rejects a claim that borrows a product name from your question when its source never says it, but it cannot
+  tell variants apart when the source does. Check the cited source before wiring or buying anything.
+- Sites that refuse automated fetches (HTTP 403) are not read. PDFs with broken font encoding yield garbled
+  text, and quotes from the garbled parts are rejected.
+- In one live session the API once did not answer for over 20 seconds during a run. The cause was not found.
 - Text only: the app cannot read or produce diagrams, schematics or other images.
 - Models are released when no run is active, by the worker that loaded them. Stopping the app mid-run leaves
   them loaded in Studio.

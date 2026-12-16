@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from app.db.database import dumps, now
-from app.evidence.checks import numeric_problems
+from app.evidence.checks import borrowed_names, numeric_problems
 from app.inference.contracts import (CONFLICT, EXTRACTOR, FOLLOWUP, PLANNER, PROMPT_VERSION, VERIFIER,
                                      ConflictJudgements, Extraction, FollowUp, Plan, Verdicts)
 from app.inference.gateway import Envelope, InferenceError, untrusted
@@ -60,6 +60,7 @@ def plan(ctx: Context) -> dict:
         return {"version": existing["version"]}
     limit = int(ctx.limits["max_objectives"])
     user = (f"Goal: {ctx.request.goal}\nReport type: {ctx.request.template}\n"
+            f"Today is {now()[:10]}; 'current' and 'latest' mean as of today.\n"
             f"Use {'1 to ' + str(limit) if limit <= 3 else '3 to ' + str(limit)} objectives.")
     if ctx.request.date_from:
         user += f"\nOnly developments since {ctx.request.date_from} matter."
@@ -282,7 +283,7 @@ def extract(ctx: Context) -> dict:
             raise Cancelled()
         labels = {f"P{i + 1}": p for i, p in enumerate(batch)}
         user = f"Research question: {objective['question']}\n\n" + "\n\n".join(
-            untrusted(label, p["text"]) for label, p in labels.items())
+            untrusted(label, p["text"], p.get("title", "")) for label, p in labels.items())
         key = "extract:" + hashlib.sha256(dumps([PROMPT_VERSION, model, objective["question"],
                                                  [p["id"] for p in batch]]).encode()).hexdigest()
         data = cache_get(ctx.db, key, "extraction")
@@ -323,6 +324,8 @@ def verify(ctx: Context) -> dict:
     claims = ctx.db.all("SELECT * FROM claims WHERE run_id=? AND objective_id=? AND status='unverified' ORDER BY importance DESC,id",
                         (ctx.run["id"], ctx.task["objective_id"]))
     aliases = svc.gateway.aliases(override=ctx.request.role_aliases)
+    objective = ctx.db.one("SELECT question FROM objectives WHERE id=?", (ctx.task["objective_id"],))
+    asked = f"{ctx.request.goal} {objective['question'] if objective else ''}"
     pending: dict[str, list] = {"fast": [], "reasoning": []}
     for claim in claims:
         tier = "reasoning" if claim["importance"] == 3 else "fast"
@@ -332,7 +335,8 @@ def verify(ctx: Context) -> dict:
             if evidence["quote"] not in svc.artifacts.text(evidence["text_hash"]):
                 problems = ["stored quote no longer matches the source text"]
             else:
-                problems = numeric_problems(claim["proposition"], evidence["quote"] + " " + window)
+                source = f"{evidence['title']} {evidence['url']} {evidence['quote']} {window}"
+                problems = numeric_problems(claim["proposition"], source) + borrowed_names(claim["proposition"], asked, source)
             if problems:
                 ctx.db.run("UPDATE evidence SET relation='neutral' WHERE id=?", (evidence["id"],))
                 ledger.record_verification(claim["id"], method="deterministic", model="rules",
@@ -374,7 +378,7 @@ def verify(ctx: Context) -> dict:
                 index += 1
             user = "\n\n".join(
                 f"Claim K{i + 1}: {c['proposition']} (qualifiers: {c['qualifiers'] or 'none'})\n"
-                + untrusted(f"K{i + 1}", f"quote: {e['quote']}\ncontext: {w}")
+                + untrusted(f"K{i + 1}", f"quote: {e['quote']}\ncontext: {w}", e["title"])
                 for i, (c, e, w, *_) in enumerate(batch))
             try:
                 result, meta = svc.gateway.complete(ctx.envelope("verify", tier, 1800), VERIFIER, user, Verdicts)
@@ -423,6 +427,12 @@ def _conflict_pairs(claims: list[dict]) -> list[tuple[dict, dict]]:
     return [(a, b) for _, a, b in sorted(scored, key=lambda x: (-x[0], x[1]["id"]))[:10]]
 
 
+def _apparently_disagree(a: dict, b: dict) -> bool:
+    """Different figures or a negation: without either, "differs by conditions" is just two separate facts."""
+    negated = bool({"not", "no", "never"} & (set(a["norm"].split()) ^ set(b["norm"].split())))
+    return negated or bool(numeric_problems(a["proposition"], b["proposition"]))
+
+
 def assess(ctx: Context) -> dict:
     """Conflicts, coverage and the continue/stop decision."""
     svc, run_id = ctx.svc, ctx.run["id"]
@@ -446,6 +456,8 @@ def assess(ctx: Context) -> dict:
             if not label.isdigit() or not 0 < int(label) <= len(pairs) or judgement.relation in ("agree", "unrelated"):
                 continue
             a, b = pairs[int(label) - 1]
+            if judgement.relation == "different_conditions" and not _apparently_disagree(a, b):
+                continue
             ctx.db.insert("conflicts", {"id": f"cf_{a['id'][4:12]}_{b['id'][4:12]}", "run_id": run_id,
                                         "objective_id": objective["id"], "claim_a": a["id"], "claim_b": b["id"],
                                         "kind": judgement.relation, "reason": judgement.reason,
@@ -485,7 +497,7 @@ def assess(ctx: Context) -> dict:
         for objective in gaps[:4]:
             proposed: list[dict] = []
             user = (f"Question: {objective['question']}\nGaps: {', '.join(objective['coverage']['gaps'])}\n"
-                    f"Queries already tried:\n" + "\n".join(f"- {t}" for t in tried[-20:]))
+                    f"Today is {now()[:10]}.\nQueries already tried:\n" + "\n".join(f"- {t}" for t in tried[-20:]))
             try:
                 result, _ = svc.gateway.complete(ctx.envelope("followup", "fast", 600), FOLLOWUP, user, FollowUp)
                 proposed = [q.model_dump() for q in result.queries]

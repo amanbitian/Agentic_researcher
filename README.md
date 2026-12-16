@@ -6,8 +6,8 @@ whose citations open the quoted passage. Inference goes to your own
 [Dual GPU Studio](docs/operations.md#dual-gpu-studio) over its OpenAI-compatible API. External spend is ₹0.
 
 **State of verification (16 Dec 2026).** Tested offline against synthetic fixtures, and run live on Windows 11
-against Dual GPU Studio on two AMD GPUs with the keyless scholarly APIs. General web search (SearXNG), Docker,
-Ubuntu and WSL are **not** verified. See [known limitations and blockers](docs/limitations.md).
+against Dual GPU Studio on two AMD GPUs with keyless scholarly APIs and web search through SearXNG in Docker.
+The experiment sandbox, Ubuntu and WSL are **not** verified. See [known limitations and blockers](docs/limitations.md).
 
 ## Requirements
 

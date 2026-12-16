@@ -62,7 +62,7 @@ def _sentences(text: str) -> list[str]:
 
 
 def _blocks(text: str) -> list[tuple[str, str]]:
-    return re.findall(r'<evidence id="([^"]+)">\n(.*?)\n</evidence>', text, re.S)
+    return re.findall(r'<evidence id="([^"]+)"[^>]*>\n(.*?)\n</evidence>', text, re.S)
 
 
 def fake_model(role: str, user: str) -> dict:

@@ -46,10 +46,12 @@ class CallCancelled(InferenceError):
         super().__init__("cancelled", kind="cancelled")
 
 
-def untrusted(label: str, text: str) -> str:
+def untrusted(label: str, text: str, source: str = "") -> str:
     """Wrap retrieved text; the closing tag cannot be forged from inside."""
+    source = re.sub(r'[<>"\s]+', " ", source or "").strip()[:160]  # a page title is untrusted too
+    attribute = f' source="{source}"' if source else ""
     safe = re.sub(r"(?i)</?\s*evidence\b", "<⁠evidence", text)
-    return f'<evidence id="{label}">\n{safe}\n</evidence>'
+    return f'<evidence id="{label}"{attribute}>\n{safe}\n</evidence>'
 
 
 @dataclass

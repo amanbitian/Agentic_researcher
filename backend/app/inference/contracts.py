@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
-PROMPT_VERSION = "p5"
+PROMPT_VERSION = "p8"
 Intent = Literal["overview", "synonym", "exact", "primary", "documentation", "constraint", "alternative", "counter"]
 
 
@@ -83,12 +83,20 @@ passages. Each claim states exactly one proposition. 'passage' is the evidence i
 character for character from that passage and be sufficient on its own to support the claim. Keep numbers,
 units, dates, conditions and hedges. Do not infer beyond the quote. 'passage' is the id only, such as P1.
 A passage about a different product, field or problem is not relevant even if it shares words with the
-question; many passages yield nothing. Return an empty list if nothing is relevant."""
+question; many passages yield nothing. Return an empty list if nothing is relevant.
+Each claim must make sense on its own: name the exact product, model or version it applies to, taking it only
+from the passage or its source attribute, never from the research question. Never write only 'the board' or
+'the device'. When the passage is about a different model or variant than the question asks, use its own name.
+A seller's own terms (returns, refunds, replacement, shipping, payment, offers) and site furniture (cookie,
+newsletter, sign-in text) are never claims, unless the research question asks about them."""
 
 VERIFIER = """You are a strict fact checker. For each claim decide whether its quoted evidence (with context)
 'supports' it fully, supports it only in part ('partial': overgeneralised, missing a condition or hedge),
 'contradicts' it, or is 'neutral' (does not establish it). Judge only from the evidence given, not from your
-own knowledge. 'claim' is the claim's id only, such as K1, never its text. Give a one-sentence reason."""
+own knowledge. The source attribute names the document, so a claim may take a product name from it.
+A claim that names one model or variant when the source is about another is 'neutral', however well the
+figures match: related models (a 'Wing', 'AIO', 'Pro' or 'V3' version) are different products.
+'claim' is the claim's id only, such as K1, never its text. Give a one-sentence reason."""
 
 CONFLICT = """For each pair of claims decide: 'conflict' (they cannot both be true under the same conditions),
 'different_conditions' (they differ because of population, date, definition, method or benchmark),

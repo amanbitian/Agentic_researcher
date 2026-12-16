@@ -10,4 +10,4 @@ services:
       SEARXNG_SECRET: ${SEARXNG_SECRET:?set SEARXNG_SECRET to a random string}
     volumes:
       - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
-    restart: unless-stopped
+    restart: "no"  # set to unless-stopped to have it start with Docker
