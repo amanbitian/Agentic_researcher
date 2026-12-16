@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from app.db.database import dumps, now
 from app.evidence.checks import borrowed_names, numeric_problems
+from app.evidence.meaning import definitions, meaning_problems, versions
 from app.inference.contracts import (CONFLICT, EXTRACTOR, FOLLOWUP, PLANNER, PROMPT_VERSION, VERIFIER,
                                      ConflictJudgements, Extraction, FollowUp, Plan, Verdicts)
 from app.inference.gateway import Envelope, InferenceError, untrusted
@@ -250,6 +252,31 @@ def run_source_versions(svc, run_id: str, request: RunRequest) -> tuple[list[str
     return list(dict.fromkeys(ids)), namespaces
 
 
+def retrieval_query(db, objective: dict, run_id: str, round_: int) -> str:
+    """First round: the question. Later rounds: what is still unevidenced, so new passages are read for it."""
+    coverage = json.loads(objective.get("coverage") or "{}")
+    parts = [objective["question"]]
+    if round_ and coverage.get("unmet"):
+        parts = list(coverage["unmet"])
+        parts += [r["text"] for r in db.all("SELECT text FROM queries WHERE run_id=? AND objective_id=? AND round=?",
+                                            (run_id, objective["id"], round_))]
+    else:
+        parts += json.loads(objective.get("requirements") or "[]") + [objective.get("criteria") or ""]
+    return " ".join(parts)
+
+
+def _terms_line(found: dict[str, str], text: str) -> str:
+    used = {short: long for short, long in found.items() if re.search(rf"\b{short}s?\b", text)}
+    return "Terms: " + "; ".join(f"{k} = {v}" for k, v in sorted(used.items())) if used else ""
+
+
+def _with_terms(svc, passage: dict) -> str:
+    """A passage that uses an abbreviation often does not define it; the document usually does, earlier."""
+    row = svc.db.one("SELECT text_hash FROM source_versions WHERE id=?", (passage["source_version_id"],))
+    line = _terms_line(definitions(svc.artifacts.text(row["text_hash"])), passage["text"]) if row else ""
+    return f"{passage['text']}\n{line}" if line else passage["text"]
+
+
 def extract(ctx: Context) -> dict:
     objective = ctx.db.one("SELECT * FROM objectives WHERE id=?", (ctx.task["objective_id"],))
     ids, namespaces = run_source_versions(ctx.svc, ctx.run["id"], ctx.request)
@@ -259,7 +286,7 @@ def extract(ctx: Context) -> dict:
         seen |= set(json.loads(row["result"] or "{}").get("passages", []))
     wanted = int(ctx.limits["passages_per_objective"])
     ctx.svc.retriever.process_outbox(1000)
-    query = f"{objective['question']} {objective['criteria'] or ''}"
+    query = retrieval_query(ctx.db, objective, ctx.run["id"], ctx.task["round"])
     found = ctx.svc.retriever.search(query, namespaces=namespaces, source_version_ids=ids,
                                      limit=wanted + len(seen), per_family=4)
     passages = [p for p in found["results"] if p["id"] not in seen][:wanted]
@@ -283,7 +310,8 @@ def extract(ctx: Context) -> dict:
             raise Cancelled()
         labels = {f"P{i + 1}": p for i, p in enumerate(batch)}
         user = f"Research question: {objective['question']}\n\n" + "\n\n".join(
-            untrusted(label, p["text"], p.get("title", "")) for label, p in labels.items())
+            untrusted(label, _with_terms(ctx.svc, p), " - ".join(filter(None, [p.get("title"), p.get("section")])))
+            for label, p in labels.items())
         key = "extract:" + hashlib.sha256(dumps([PROMPT_VERSION, model, objective["question"],
                                                  [p["id"] for p in batch]]).encode()).hexdigest()
         data = cache_get(ctx.db, key, "extraction")
@@ -314,9 +342,55 @@ def extract(ctx: Context) -> dict:
     return {"passages": processed, "claims": added, "rejected_quotes": rejected, "mode": found["mode"]}
 
 
-def _context_window(svc, evidence: dict, radius: int = 400) -> str:
-    text = svc.artifacts.text(evidence["text_hash"])
-    return text[max(0, evidence["start"] - radius):evidence["end"] + radius]
+def _context_window(text: str, evidence: dict, radius: int = 800) -> str:
+    """The surrounding sentences, with the section heading they sit under."""
+    start, end = max(0, evidence["start"] - radius), min(len(text), evidence["end"] + radius)
+    before = max(text.rfind(". ", max(0, start - 300), start), text.rfind("\n", max(0, start - 300), start))
+    after = [i for i in (text.find(". ", end, end + 300), text.find("\n", end, end + 300)) if i >= 0]
+    window = text[before + 1 if before >= 0 else start:min(after) + 1 if after else end]
+    return f"[section: {evidence['section']}] {window}" if evidence.get("section") else window
+
+
+def _verdicts(ctx: Context, tier: str, header: str, flat: list) -> dict[int, tuple]:
+    """Ask one model about each (claim, evidence, window, terms) item. Returns index -> (verdict, alias)."""
+    capacity = min(ctx.svc.gateway.capacity(tier, 1800) - 600, 6000)
+    out: dict[int, tuple] = {}
+    index = 0
+    while index < len(flat):
+        if ctx.cancelled():
+            raise Cancelled()
+        batch, size = [], 0
+        while index < len(flat) and len(batch) < 6:
+            claim, evidence, window, terms_line, *_ = flat[index]
+            cost = estimate_tokens(window + claim["proposition"] + terms_line) + 60
+            if batch and size + cost > capacity:
+                break
+            batch.append(index)
+            size += cost
+            index += 1
+        blocks = []
+        for n, i in enumerate(batch, start=1):
+            claim, evidence, window, terms_line, *_ = flat[i]
+            blocks.append(f"Claim K{n}: {claim['proposition']} (qualifiers: {claim['qualifiers'] or 'none'})\n"
+                          + untrusted(f"K{n}", "\n".join(filter(None, [f"quote: {evidence['quote']}",
+                                                                       f"context: {window}", terms_line])),
+                                      evidence["title"]))
+        try:
+            result, meta = ctx.svc.gateway.complete(ctx.envelope("verify", tier, 1800), VERIFIER,
+                                                    header + "\n\n".join(blocks), Verdicts)
+        except InferenceError as exc:
+            if exc.kind in ("invalid_output", "context_overflow"):
+                ctx.event("verification_skipped", reason=str(exc)[:200])
+                continue
+            raise
+        verdicts = {v.claim: v for v in result.verdicts}
+        missing = sum(1 for n in range(1, len(batch) + 1) if f"K{n}" not in verdicts)
+        if missing:  # never silent: these claims stay unverified
+            ctx.event("verification_skipped", reason=f"the model returned no verdict for {missing} of {len(batch)} claims")
+        for n, i in enumerate(batch, start=1):
+            if (verdict := verdicts.get(f"K{n}")) is not None:
+                out[i] = (verdict, meta["alias"])
+    return out
 
 
 def verify(ctx: Context) -> dict:
@@ -324,94 +398,93 @@ def verify(ctx: Context) -> dict:
     claims = ctx.db.all("SELECT * FROM claims WHERE run_id=? AND objective_id=? AND status='unverified' ORDER BY importance DESC,id",
                         (ctx.run["id"], ctx.task["objective_id"]))
     aliases = svc.gateway.aliases(override=ctx.request.role_aliases)
-    objective = ctx.db.one("SELECT question FROM objectives WHERE id=?", (ctx.task["objective_id"],))
-    asked = f"{ctx.request.goal} {objective['question'] if objective else ''}"
+    objective = ctx.db.one("SELECT question,requirements FROM objectives WHERE id=?", (ctx.task["objective_id"],))
+    question = objective["question"] if objective else ""
+    requirements = json.loads((objective or {}).get("requirements") or "[]")
+    header = f"Research question: {question}\n" + "".join(
+        f"Requirement {n}: {text}\n" for n, text in enumerate(requirements, start=1)) + "\n"
+    asked = f"{ctx.request.goal} {question}"
+    two_models = aliases["fast"]["alias"] != aliases["reasoning"]["alias"]
+    documents: dict[str, tuple[str, dict]] = {}
     pending: dict[str, list] = {"fast": [], "reasoning": []}
     for claim in claims:
         tier = "reasoning" if claim["importance"] == 3 else "fast"
-        items = []
+        # Figures and critical claims need two different models to agree.
+        second = two_models and (claim["importance"] == 3 or claim["claim_type"] == "measurement")
         for evidence in ledger.evidence_for(claim["id"]):
-            window = _context_window(svc, evidence)
-            if evidence["quote"] not in svc.artifacts.text(evidence["text_hash"]):
+            if evidence["text_hash"] not in documents:
+                text = svc.artifacts.text(evidence["text_hash"])
+                documents[evidence["text_hash"]] = (text, definitions(text))
+            text, defined = documents[evidence["text_hash"]]
+            window = _context_window(text, evidence)
+            if evidence["quote"] not in text:
                 problems = ["stored quote no longer matches the source text"]
             else:
                 source = f"{evidence['title']} {evidence['url']} {evidence['quote']} {window}"
-                problems = numeric_problems(claim["proposition"], source) + borrowed_names(claim["proposition"], asked, source)
+                problems = (numeric_problems(claim["proposition"], source)
+                            + borrowed_names(claim["proposition"], asked, source)
+                            + meaning_problems(claim["proposition"], evidence["quote"], window,
+                                               f"{evidence['title']} {evidence['url']} {text}"))
             if problems:
                 ctx.db.run("UPDATE evidence SET relation='neutral' WHERE id=?", (evidence["id"],))
                 ledger.record_verification(claim["id"], method="deterministic", model="rules",
                                            input_hash=ledger.input_hash(claim, [evidence], "rules"),
                                            result="neutral", rationale="; ".join(problems))
                 continue
-            digest = ledger.input_hash(claim, [evidence], aliases[tier]["alias"])
-            cached = ctx.db.one("SELECT id,result FROM verifications WHERE input_hash=? AND method IN ('llm','nli') LIMIT 1", (digest,))
+            used = [tier] + ([("fast" if tier == "reasoning" else "reasoning")] if second else [])
+            fingerprint = "|".join(f"{aliases[t]['alias']}:{aliases[t].get('model')}" for t in used) + PROMPT_VERSION
+            digest = ledger.input_hash(claim, [evidence], fingerprint)
+            cached = ctx.db.one("SELECT id,result FROM verifications WHERE input_hash=? AND method IN ('llm','nli') "
+                                "ORDER BY id DESC LIMIT 1", (digest,))
             if cached:
-                ctx.db.run("UPDATE evidence SET relation=?,verification_id=? WHERE id=?", (cached["result"], cached["id"], evidence["id"]))
+                ctx.db.run("UPDATE evidence SET relation=?,verification_id=? WHERE id=?",
+                           (cached["result"], cached["id"], evidence["id"]))
                 continue
             nli = svc.models.nli(window, claim["proposition"])
-            if nli and claim["importance"] < 3 and nli["support"] >= 0.92:
-                vid = ledger.record_verification(claim["id"], method="nli", model=svc.settings.retrieval.nli_model,
-                                                 input_hash=digest, result="supports", rationale="NLI entailment triage",
-                                                 limitations="classifier score only; threshold not calibrated on this corpus")
-                ctx.db.run("UPDATE evidence SET relation='supports',entailment_raw=?,verification_id=? WHERE id=?",
-                           (nli["support"], vid, evidence["id"]))
-                continue
-            items.append((evidence, window, digest, nli))
-        if items:
-            pending[tier].append((claim, items))
+            line = _terms_line(defined, f"{evidence['quote']} {window} {claim['proposition']}")
+            pending[tier].append((claim, evidence, window, line, digest, nli, second))
 
-    for tier, entries in pending.items():
-        flat = [(claim, *item) for claim, items in entries for item in items]
-        capacity = min(svc.gateway.capacity(tier, 1800) - 600, 6000)
-        index = 0
-        while index < len(flat):
-            if ctx.cancelled():
-                raise Cancelled()
-            batch, size = [], 0
-            while index < len(flat) and len(batch) < 6:
-                claim, evidence, window, *_ = flat[index]
-                cost = estimate_tokens(window + claim["proposition"]) + 60
-                if batch and size + cost > capacity:
-                    break
-                batch.append(flat[index])
-                size += cost
-                index += 1
-            user = "\n\n".join(
-                f"Claim K{i + 1}: {c['proposition']} (qualifiers: {c['qualifiers'] or 'none'})\n"
-                + untrusted(f"K{i + 1}", f"quote: {e['quote']}\ncontext: {w}", e["title"])
-                for i, (c, e, w, *_) in enumerate(batch))
-            try:
-                result, meta = svc.gateway.complete(ctx.envelope("verify", tier, 1800), VERIFIER, user, Verdicts)
-            except InferenceError as exc:
-                if exc.kind in ("invalid_output", "context_overflow"):
-                    ctx.event("verification_skipped", reason=str(exc)[:200])
-                    continue
-                raise
-            verdicts = {v.claim: v for v in result.verdicts}
-            missing = sum(1 for n in range(1, len(batch) + 1) if f"K{n}" not in verdicts)
-            if missing:  # never silent: these claims stay unverified
-                ctx.event("verification_skipped", reason=f"the model returned no verdict for {missing} of {len(batch)} claims")
-            for number, (claim, evidence, _, digest, nli) in enumerate(batch, start=1):
-                verdict = verdicts.get(f"K{number}")
-                if verdict is None:
-                    continue
-                note = "single local model judgement; not independent ground truth"
-                if nli and nli["contradiction"] > 0.8 and verdict.verdict == "supports":
-                    note += "; NLI classifier disagreed (predicted contradiction)"
-                vid = ledger.record_verification(claim["id"], method="llm", model=meta["alias"], input_hash=digest,
-                                                 result=verdict.verdict, rationale=verdict.reason, limitations=note)
-                ctx.db.run("UPDATE evidence SET relation=?,entailment_raw=?,verification_id=? WHERE id=?",
-                           (verdict.verdict, (nli or {}).get("support"), vid, evidence["id"]))
+    for tier, flat in pending.items():
+        if not flat:
+            continue
+        first = _verdicts(ctx, tier, header, flat)
+        other = "fast" if tier == "reasoning" else "reasoning"
+        doubtful = [i for i, (verdict, _) in first.items() if flat[i][6] and verdict.verdict == "supports"]
+        again = _verdicts(ctx, other, header, [flat[i] for i in doubtful]) if doubtful else {}
+        opinion = {doubtful[k]: found for k, found in again.items()}
+        for i, (verdict, alias) in first.items():
+            claim, evidence, _, _, digest, nli, second = flat[i]
+            result, reason, model = verdict.verdict, verdict.reason, alias
+            note = "local model judgement; not independent ground truth"
+            if i in opinion:
+                model = f"{alias} + {opinion[i][1]}"
+                if opinion[i][0].verdict != "supports":
+                    result, reason = "partial", f"the two local models disagreed: {opinion[i][0].reason}"
+            elif second and result == "supports":
+                result, reason = "partial", "the required second model returned no verdict"
+            if nli and nli["contradiction"] > 0.8 and result == "supports":
+                result, reason = "partial", "the NLI classifier predicts a contradiction"
+            vid = ledger.record_verification(claim["id"], method="llm", model=model, input_hash=digest,
+                                             result=result, rationale=reason, limitations=note)
+            ctx.db.run("UPDATE evidence SET relation=?,entailment_raw=?,verification_id=? WHERE id=?",
+                       (result, (nli or {}).get("support"), vid, evidence["id"]))
+            if verdict.answers is not None:
+                answers = sorted({n for n in verdict.answers if 0 <= n <= len(requirements)})
+                ctx.db.run("UPDATE claims SET answers=? WHERE id=?", (dumps(answers), claim["id"]))
 
     counts: dict[str, int] = {}
     for claim in claims:
         evidence = ledger.evidence_for(claim["id"])
         retracted = any(e["retraction_status"] == "retracted" and e["relation"] in ("supports", "partial") for e in evidence)
-        status, reason = ledger.decide([e["relation"] for e in evidence], retracted)
+        status, reason = ledger.decide([e["relation"] for e in evidence], retracted,
+                                       weak_only=claim["importance"] == 3 and ledger.weak_only(claim["id"]))
         ledger.set_status(claim["id"], status, reason)
         counts[status] = counts.get(status, 0) + 1
     ctx.event("claims_verified", objective_id=ctx.task["objective_id"], **counts)
     return {"statuses": counts}
+
+
+MAX_PAIRS = 30
 
 
 def _conflict_pairs(claims: list[dict]) -> list[tuple[dict, dict]]:
@@ -424,7 +497,8 @@ def _conflict_pairs(claims: list[dict]) -> list[tuple[dict, dict]]:
             negated = bool({"not", "no", "never"} & (set(a["norm"].split()) ^ set(b["norm"].split())))
             if overlap >= (0.25 if differs or negated else 0.45):
                 scored.append((overlap + 0.2 * (differs or negated), a, b))
-    return [(a, b) for _, a, b in sorted(scored, key=lambda x: (-x[0], x[1]["id"]))[:10]]
+    return [(a, b) for _, a, b in sorted(scored, key=lambda x: (-max(x[1]["importance"], x[2]["importance"]),
+                                                                -x[0], x[1]["id"]))[:MAX_PAIRS]]
 
 
 def _apparently_disagree(a: dict, b: dict) -> bool:
@@ -433,47 +507,84 @@ def _apparently_disagree(a: dict, b: dict) -> bool:
     return negated or bool(numeric_problems(a["proposition"], b["proposition"]))
 
 
+def _record_conflict(ctx: Context, objective_id: str, a: dict, b: dict, relation: str, reason: str) -> None:
+    ctx.db.insert("conflicts", {"id": f"cf_{a['id'][4:12]}_{b['id'][4:12]}", "run_id": ctx.run["id"],
+                                "objective_id": objective_id, "claim_a": a["id"], "claim_b": b["id"],
+                                "kind": relation, "reason": reason,
+                                "status": "unresolved" if relation == "conflict" else "explained",
+                                "created_at": now()}, ignore=True)
+    if relation == "conflict":
+        for claim in (a, b):
+            ctx.svc.ledger.set_status(claim["id"], "disputed", f"conflicts with another claim: {reason}")
+
+
+def _described(ctx: Context, claim: dict) -> str:
+    evidence = next(iter(ctx.svc.ledger.evidence_for(claim["id"])), None)
+    where = (f" [from {evidence['title']}, {evidence['published_at'] or 'undated'}: \u201c{evidence['quote'][:240]}\u201d]"
+             if evidence else "")
+    return f"{claim['proposition']} ({claim['qualifiers']}){where}"
+
+
+def _find_conflicts(ctx: Context) -> None:
+    svc = ctx.svc
+    for objective in ctx.db.all("SELECT id FROM objectives WHERE run_id=?", (ctx.run["id"],)):
+        claims = ctx.db.all("SELECT * FROM claims WHERE objective_id=? AND status IN ('supported','partially_supported','disputed') ORDER BY id",
+                            (objective["id"],))
+        pairs = []
+        for a, b in _conflict_pairs(claims):
+            if ctx.db.one("SELECT 1 FROM conflicts WHERE claim_a=? AND claim_b=?", (a["id"], b["id"])):
+                continue
+            left, right = versions(a["proposition"]), versions(b["proposition"])
+            if left and right and not left & right:  # different versions cannot contradict each other
+                if _apparently_disagree(a, b):
+                    _record_conflict(ctx, objective["id"], a, b, "different_conditions", "they describe different versions")
+                continue
+            pairs.append((a, b))
+        for start in range(0, len(pairs), 10):
+            batch = pairs[start:start + 10]
+            if ctx.budget().remaining("llm_output_tokens") < 1500:
+                return
+            user = "\n\n".join(f"Pair N{i + 1}:\n" + untrusted(
+                f"N{i + 1}", f"A: {_described(ctx, a)}\nB: {_described(ctx, b)}") for i, (a, b) in enumerate(batch))
+            try:
+                result, _ = svc.gateway.complete(ctx.envelope("conflict", "reasoning", 1500), CONFLICT, user,
+                                                 ConflictJudgements)
+            except InferenceError as exc:
+                if exc.kind in ("invalid_output", "context_overflow"):
+                    continue
+                raise
+            for judgement in result.judgements:
+                label = judgement.pair.strip("[] ").lstrip("N")
+                if not label.isdigit() or not 0 < int(label) <= len(batch) or judgement.relation in ("agree", "unrelated"):
+                    continue
+                a, b = batch[int(label) - 1]
+                if judgement.relation == "different_conditions" and not _apparently_disagree(a, b):
+                    continue
+                _record_conflict(ctx, objective["id"], a, b, judgement.relation, judgement.reason)
+
+
+def progress_score(coverage: list[dict]) -> int:
+    """What has actually been settled: requirements evidenced, independent accounts, and objectives covered.
+    Extra claims that settle nothing do not count."""
+    return sum(o["coverage"].get("requirements", 0) - len(o["coverage"].get("unmet", []))
+               + min(o["coverage"]["independent_families"], 3) + min(o["coverage"]["supported"], 4)
+               + (5 if o["status"] == "covered" else 0) for o in coverage)
+
+
 def assess(ctx: Context) -> dict:
     """Conflicts, coverage and the continue/stop decision."""
     svc, run_id = ctx.svc, ctx.run["id"]
-    for objective in ctx.db.all("SELECT id FROM objectives WHERE run_id=?", (run_id,)):
-        claims = ctx.db.all("SELECT * FROM claims WHERE objective_id=? AND status IN ('supported','partially_supported','disputed') ORDER BY id",
-                            (objective["id"],))
-        pairs = [(a, b) for a, b in _conflict_pairs(claims)
-                 if not ctx.db.one("SELECT 1 FROM conflicts WHERE claim_a=? AND claim_b=?", (a["id"], b["id"]))]
-        if not pairs or ctx.budget().remaining("llm_output_tokens") < 1500:
-            continue
-        user = "\n\n".join(f"Pair N{i + 1}:\n" + untrusted(f"N{i + 1}", f"A: {a['proposition']} ({a['qualifiers']})\nB: {b['proposition']} ({b['qualifiers']})")
-                           for i, (a, b) in enumerate(pairs))
-        try:
-            result, _ = svc.gateway.complete(ctx.envelope("conflict", "reasoning", 1500), CONFLICT, user, ConflictJudgements)
-        except InferenceError as exc:
-            if exc.kind in ("invalid_output", "context_overflow"):
-                continue
-            raise
-        for judgement in result.judgements:
-            label = judgement.pair.strip("[] ").lstrip("N")
-            if not label.isdigit() or not 0 < int(label) <= len(pairs) or judgement.relation in ("agree", "unrelated"):
-                continue
-            a, b = pairs[int(label) - 1]
-            if judgement.relation == "different_conditions" and not _apparently_disagree(a, b):
-                continue
-            ctx.db.insert("conflicts", {"id": f"cf_{a['id'][4:12]}_{b['id'][4:12]}", "run_id": run_id,
-                                        "objective_id": objective["id"], "claim_a": a["id"], "claim_b": b["id"],
-                                        "kind": judgement.relation, "reason": judgement.reason,
-                                        "status": "unresolved" if judgement.relation == "conflict" else "explained",
-                                        "created_at": now()}, ignore=True)
-            if judgement.relation == "conflict":
-                for claim in (a, b):
-                    svc.ledger.set_status(claim["id"], "disputed", f"conflicts with another claim: {judgement.reason}")
+    _find_conflicts(ctx)
     coverage = svc.ledger.coverage(run_id, ctx.run["mode"])
-    new_claims = ctx.db.scalar("SELECT COUNT(*) FROM claims WHERE run_id=? AND round=? AND status IN ('supported','partially_supported','disputed')",
-                               (run_id, ctx.task["round"]))
-    no_progress = 0 if new_claims else ctx.run["no_progress"] + 1
+    previous = ctx.db.one("SELECT payload FROM events WHERE run_id=? AND type='assessed' ORDER BY seq DESC LIMIT 1", (run_id,))
+    score = progress_score(coverage)
+    gained = score - (json.loads(previous["payload"]).get("score", 0) if previous else 0)
+    no_progress = 0 if gained > 0 else ctx.run["no_progress"] + 1
     ctx.db.run("UPDATE runs SET no_progress=? WHERE id=?", (no_progress, run_id))
 
-    gaps = sorted((o for o in coverage if o["status"] in ("unanswered", "weak", "partial")),
-                  key=lambda o: (-o["importance"], ["unanswered", "weak", "partial"].index(o["status"])))
+    order = ["unanswered", "weak", "contested", "partial"]
+    gaps = sorted((o for o in coverage if o["status"] in order),
+                  key=lambda o: (-o["importance"], order.index(o["status"])))
     budget = ctx.budget()
     critical = [o for o in gaps if o["importance"] == 3]
     reason = ""
@@ -498,6 +609,12 @@ def assess(ctx: Context) -> dict:
             proposed: list[dict] = []
             user = (f"Question: {objective['question']}\nGaps: {', '.join(objective['coverage']['gaps'])}\n"
                     f"Today is {now()[:10]}.\nQueries already tried:\n" + "\n".join(f"- {t}" for t in tried[-20:]))
+            disputed = ctx.db.all("SELECT a.proposition AS a,b.proposition AS b FROM conflicts x JOIN claims a ON a.id=x.claim_a "
+                                  "JOIN claims b ON b.id=x.claim_b WHERE x.objective_id=? AND x.kind='conflict' LIMIT 3",
+                                  (objective["id"],))
+            if disputed:
+                user += "\nSources disagree; search for what would settle it:\n" + "\n".join(
+                    untrusted(f"N{i + 1}", f"{d['a']} / {d['b']}") for i, d in enumerate(disputed))
             try:
                 result, _ = svc.gateway.complete(ctx.envelope("followup", "fast", 600), FOLLOWUP, user, FollowUp)
                 proposed = [q.model_dump() for q in result.queries]
@@ -509,7 +626,10 @@ def assess(ctx: Context) -> dict:
                 proposed = [{"text": f"{base} limitations criticism", "intent": "counter"},
                             {"text": f"{base} independent evaluation", "intent": "primary"}]
             queries += [{**q, "objective_id": objective["id"]} for q in proposed[:2]]
-    ctx.event("assessed", round=ctx.run["round"] + 1, gaps=len(gaps), new_claims=new_claims, stop=reason or None)
+    new_claims = ctx.db.scalar("SELECT COUNT(*) FROM claims WHERE run_id=? AND round=? AND status IN ('supported','partially_supported','disputed')",
+                               (run_id, ctx.task["round"]))
+    ctx.event("assessed", round=ctx.run["round"] + 1, gaps=len(gaps), new_claims=new_claims, score=score,
+              stop=reason or None)
     return {"stop": reason, "queries": queries, "gaps": len(gaps)}
 
 

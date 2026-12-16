@@ -167,7 +167,8 @@ def save_plan(svc, run_id: str, plan: Plan, author: str) -> int:
         for index, objective in enumerate(plan.objectives):
             svc.db.insert("objectives", {"id": f"obj_{run_id[4:]}_{index}", "run_id": run_id, "ord": index,
                                          "question": objective.question, "importance": objective.importance,
-                                         "criteria": objective.evidence_criteria})
+                                         "criteria": objective.evidence_criteria,
+                                         "requirements": dumps(objective.requirements)})
     return version
 
 

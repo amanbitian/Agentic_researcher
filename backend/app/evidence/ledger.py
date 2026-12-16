@@ -8,9 +8,12 @@ from typing import Any
 
 from app.db.database import Database, dumps, new_id, now
 from app.evidence.checks import locate_quote, numeric_problems
+from app.evidence.meaning import same_statement
+from app.evidence.quality import quality
 from app.retrieval.service import terms
 
-POLICY_VERSION = "verify-2"
+POLICY_VERSION = "verify-3"
+WEAK_SOURCE = 0.3  # below this, one source alone does not settle a critical claim
 ADMISSIBLE = ("supported", "partially_supported", "disputed", "human_reviewed")
 # mode -> (admissible claims, independent source families) for an objective to count as covered
 COVERAGE_RULES = {"quick": (2, 1), "standard": (3, 2), "deep": (4, 2), "exhaustive": (6, 3)}
@@ -44,8 +47,10 @@ class Ledger:
             if claim is None:
                 for other in self.db.all("SELECT id,proposition FROM claims WHERE run_id=? AND objective_id=?",
                                          (run_id, objective_id)):
-                    if similarity(other["proposition"], proposition) >= 0.85 and not numeric_problems(
-                            proposition, other["proposition"]) and not numeric_problems(other["proposition"], proposition):
+                    if (similarity(other["proposition"], proposition) >= 0.85
+                            and same_statement(other["proposition"], proposition)
+                            and not numeric_problems(proposition, other["proposition"])
+                            and not numeric_problems(other["proposition"], proposition)):
                         claim = other
                         break
             if claim is None:
@@ -99,7 +104,7 @@ class Ledger:
                                               "reason": reason[:500], "actor": actor, "created_at": now()})
 
     @staticmethod
-    def decide(relations: list[str], retracted: bool) -> tuple[str, str]:
+    def decide(relations: list[str], retracted: bool, *, weak_only: bool = False) -> tuple[str, str]:
         """Status from the per-evidence relations (deterministic policy, no single model score)."""
         supports, partial = relations.count("supports"), relations.count("partial")
         contradicts = relations.count("contradicts")
@@ -107,6 +112,8 @@ class Ledger:
             return "stale", "a supporting source is marked retracted"
         if contradicts and (supports or partial):
             return "disputed", "sources both support and contradict it"
+        if supports and weak_only:
+            return "partially_supported", "critical claim resting on one low-reliability source"
         if supports:
             return "supported", "quote verified and judged to support the claim"
         if partial:
@@ -118,27 +125,61 @@ class Ledger:
         return "unsupported", "cited evidence does not establish the claim"
 
     def independent_families(self, claim_ids: list[str]) -> set[str]:
+        """Source families, merged further when two of them are visibly the same account: one quotes the
+        same words as the other, or cites the other."""
         if not claim_ids:
             return set()
         marks = ",".join("?" for _ in claim_ids)
         rows = self.db.all(
-            "SELECT DISTINCT s.family_id FROM evidence e JOIN source_versions v ON v.id=e.source_version_id "
-            f"JOIN sources s ON s.id=v.source_id WHERE e.claim_id IN ({marks}) AND e.relation IN ('supports','partial')",
-            tuple(claim_ids))
-        return {r["family_id"] for r in rows}
+            "SELECT s.family_id,s.url,s.doi,s.metadata,e.quote FROM evidence e "
+            "JOIN source_versions v ON v.id=e.source_version_id JOIN sources s ON s.id=v.source_id "
+            f"WHERE e.claim_id IN ({marks}) AND e.relation IN ('supports','partial')", tuple(claim_ids))
+        parent: dict[str, str] = {r["family_id"]: r["family_id"] for r in rows}
+
+        def root(x: str) -> str:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        links = [set(json.loads(r["metadata"] or "{}").get("links", [])) for r in rows]
+        words = [set(terms(r["quote"])) for r in rows]
+        for i, a in enumerate(rows):
+            for j, b in enumerate(rows):
+                if i >= j or root(a["family_id"]) == root(b["family_id"]):
+                    continue
+                copied = len(words[i]) >= 8 and len(words[i] & words[j]) / len(words[i] | words[j]) >= 0.8
+                cites = bool((b["url"] and b["url"] in links[i]) or (a["url"] and a["url"] in links[j]))
+                if copied or cites:
+                    parent[root(b["family_id"])] = root(a["family_id"])
+        return {root(x) for x in parent}
+
+    def weak_only(self, claim_id: str) -> bool:
+        """One account only, and it is a forum post, social post or shop listing."""
+        rows = [e for e in self.evidence_for(claim_id) if e["relation"] in ("supports", "partial")]
+        return bool(rows) and len(self.independent_families([claim_id])) == 1 and all(
+            quality(e["source_type"], e["url"] or "", access_level=e["access_level"])[0] < WEAK_SOURCE for e in rows)
 
     def coverage(self, run_id: str, mode: str) -> list[dict[str, Any]]:
+        """An objective is covered only when every one of its requirements has a supported claim."""
         need_claims, need_families = COVERAGE_RULES[mode]
         out = []
         for objective in self.db.all("SELECT * FROM objectives WHERE run_id=? ORDER BY ord", (run_id,)):
-            claims = self.db.all("SELECT id,status FROM claims WHERE objective_id=?", (objective["id"],))
+            requirements = json.loads(objective.get("requirements") or "[]")
+            claims = [c for c in self.db.all("SELECT id,status,answers FROM claims WHERE objective_id=?",
+                                             (objective["id"],)) if c["answers"] != "[]"]  # [] = off the question
             strong = [c["id"] for c in claims if c["status"] in ("supported", "human_reviewed")]
             partial = [c["id"] for c in claims if c["status"] == "partially_supported"]
             disputed = [c["id"] for c in claims if c["status"] == "disputed"]
             families = self.independent_families(strong + partial + disputed)
+            answered = {n for c in claims if c["status"] in ("supported", "human_reviewed")
+                        for n in json.loads(c["answers"] or "[]")}
+            assessed = any(c["answers"] for c in claims)
+            unmet = ([text for n, text in enumerate(requirements, start=1) if n not in answered]
+                     if requirements and assessed else [])
             if disputed:
                 status = "contested"
-            elif len(strong) >= need_claims and len(families) >= need_families:
+            elif len(strong) >= need_claims and len(families) >= need_families and not unmet:
                 status = "covered"
             elif strong:
                 status = "partial"
@@ -146,7 +187,7 @@ class Ledger:
                 status = "weak"
             else:
                 status = "unanswered"
-            gaps = []
+            gaps = [f"not yet evidenced: {text}" for text in unmet]
             if len(strong) < need_claims:
                 gaps.append(f"{len(strong)}/{need_claims} supported claims")
             if len(families) < need_families:
@@ -154,7 +195,8 @@ class Ledger:
             if disputed:
                 gaps.append(f"{len(disputed)} disputed claim(s)")
             coverage = {"supported": len(strong), "partial": len(partial), "disputed": len(disputed),
-                        "independent_families": len(families), "gaps": gaps}
+                        "independent_families": len(families), "gaps": gaps,
+                        "requirements": len(requirements), "unmet": unmet}
             self.db.run("UPDATE objectives SET status=?,coverage=? WHERE id=?",
                         (status, dumps(coverage), objective["id"]))
             out.append({**objective, "status": status, "coverage": coverage})

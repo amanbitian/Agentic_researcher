@@ -73,6 +73,7 @@ def fake_model(role: str, user: str) -> dict:
         return {"objectives": [
             {"question": f"What are the measured effects relevant to: {goal}?", "importance": 3,
              "evidence_criteria": "measurements with stated conditions",
+             "requirements": ["a measured figure with its conditions"],
              "queries": [{"text": goal, "intent": "primary"}, {"text": f"{goal} limitations", "intent": "counter"}]},
             {"question": f"Which limitations or trade-offs affect: {goal}?", "importance": 2,
              "evidence_criteria": "stated limitations",
@@ -97,7 +98,9 @@ def fake_model(role: str, user: str) -> dict:
             quote = body.split("quote: ", 1)[1].split("\ncontext:", 1)[0]
             claim = re.search(rf"Claim {label}: (.*?) \(qualifiers", user).group(1)
             overlap = len(set(terms(claim)) & set(terms(quote))) / max(1, len(set(terms(claim))))
-            out.append({"claim": label, "verdict": "supports" if overlap > 0.7 else "neutral", "reason": "fixture overlap rule"})
+            out.append({"claim": label, "verdict": "supports" if overlap > 0.7 else "neutral",
+                        "reason": "fixture overlap rule",
+                        "answers": list(range(1, len(re.findall(r"(?m)^Requirement \d+:", user)) + 1)) or [0]})
         return {"verdicts": out}
     if role == "conflict":
         out = []
