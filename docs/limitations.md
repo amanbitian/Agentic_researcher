@@ -9,15 +9,16 @@
    Europe PMC, Tavily and RSS were not. See `providers.md` for unverified terms.
 3. **Embedding, reranker and NLI models.** None are downloaded (several GB; needs your go-ahead). Dense, fusion,
    rerank and NLI code has never run with real weights.
-4. **GPU behaviour.** Research runs completed on both GPUs, but throughput, VRAM and concurrency were not
-   measured.
+4. **GPU behaviour.** Throughput at 1, 2 and 4 requests in flight was measured once per model
+   (`evals/benchmarks/`); VRAM was not.
 5. **Experiment sandbox:** the container command and approval flow are tested; no container was ever run.
 6. **Ubuntu and WSL2, the systemd unit, LAN/TLS mode:** not tried. Only Windows 11 was tested.
 7. **Evaluation labels** are AI-written and unreviewed; several ablation rows are not measured.
 
 ## Differences from the specification
 
-- No Qdrant backend. Vectors live in SQLite and are compared by brute force, adequate to roughly 200,000 passages.
+- No Qdrant backend. Vectors live in SQLite and are compared exactly, a batch at a time, so search slows as the
+  library grows.
 - No OCR: scanned PDFs are rejected with a message. PDF parsing uses pypdf (PyMuPDF's licence did not fit), so
   multi-column layouts and tables extract worse.
 - No PyMuPDF/Docling layout anchors: PDF locators are page and character offsets.
@@ -26,7 +27,7 @@
 
 ## Behavioural limits
 
-- Source quality is not judged: a shop listing or an auto-generated component page counts like any other source.
+- Source quality is judged only from the kind of page (official, paper, news, forum, shop), not its content.
 - "Supported" means the model agreed that the quote supports the claim. It rejects little, so do not read it as
   independent confirmation. It does not mean the source is right.
 - **Similar products get mixed.** A report can gather facts about several variants of a board or model. A rule
@@ -40,8 +41,10 @@
 - Text only: the app cannot read or produce diagrams, schematics or other images.
 - Models are released when no run is active, by the worker that loaded them. Stopping the app mid-run leaves
   them loaded in Studio.
-- Verification is one local model's judgement (plus deterministic checks); it is not ground truth.
-- Independence detection (DOI/arXiv origin, identical or near-identical text) misses paraphrased syndication.
+- Verification is one or two local models' judgement plus rules; it is not ground truth. The rules alone let
+  through 10 of 16 twisted claims in the adversarial set, so the models carry most of the check.
+- The fast model's verdicts vary between identical runs: alone it refused 14 to 15 of 16 twisted claims.
+- Independence detection (DOI/arXiv origin, copied words, links between pages) misses paraphrased syndication.
 - The same proposition under two objectives is stored as two claims; the summary states it once.
 - Cancel and pause are cooperative: a request already in flight finishes.
 - A section is written from its own claims and up to 8 related ones picked by shared words, so it can still miss
@@ -50,4 +53,8 @@
 - One worker process; the rate limiter is per process and in memory.
 - Parsing runs in a child process, not an OS sandbox.
 - The UI needs a JavaScript build (`frontend/dist`); the API works without it.
-- Feedback ratings are stored but nothing learns from them.
+- Feedback acts narrowly: rejected statements are refused later and poorly rated sources rank lower. Nothing is
+  trained or calibrated.
+- A research run now makes about three times as many model calls as before (result rating, plan review, second
+  opinions, sentence checks). One standard run took about 16 minutes and used 410k of 600k input tokens.
+- Status of each reported research-quality defect: `quality-fixes.md`.

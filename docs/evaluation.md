@@ -66,6 +66,37 @@ F405 WING's regulator figures as the AIO's); shop policy text taken as advice; u
 disagreements. The first now has a deterministic rule and the second a prompt instruction, checked on the
 passage that failed.
 
+## Verification and retrieval on the finished code, 17 December 2026
+
+Qwen4-35B-A3B (reasoning, `ar-reasoning-q4`) and Qwen3.5-9B (fast, `ar-fast`).
+
+`python scripts/run_verifier_bench.py --live`: 24 cases (16 that twist their source, 8 faithful), AI-written and
+not reviewed by a person.
+
+| Configuration | Twisted refused | Faithful accepted |
+| --- | --- | --- |
+| rules only | 6/16 | 8/8 |
+| fast model alone | 14/16 | 8/8 |
+| rules + fast model | 15/16 | 8/8 |
+| reasoning model alone | 16/16 | 8/8 |
+| rules + both models | 16/16 | 8/8 |
+
+An earlier run the same day had the fast model at 15/16 alone and 16/16 with rules.
+
+`python scripts/run_evals.py --live`: lexical retrieval recall@5 0.941 on the test split; with the fast model's
+rating added, also 0.941. Dropping results the model rated irrelevant had lowered it to 0.882, so ratings only
+reorder. The model verifier matched 14 of 17 labels.
+
+`python scripts/bench_concurrency.py`, output tokens per second:
+
+| Requests in flight | 1 | 2 | 4 |
+| --- | --- | --- | --- |
+| fast model | 71 | 123 | 133 |
+| reasoning model | 68 | 116 | 125 |
+
+One standard run of "Is Claude sabotaging my project?": 16 minutes, 437 results discovered, 35 sources retrieved,
+263 claims supported or partly, 4 of 5 questions covered, status partial (round limit).
+
 ## Targets
 
 No speed-up or quality target from the specification is claimed. To measure them: start Studio, run with `--live`,
@@ -76,5 +107,5 @@ configure the embedding and reranker models, add human-labelled tasks, and compa
 
 | Suite | Result on 16 December 2026 |
 | --- | --- |
-| `pytest backend/tests` | 105 passed (offline, fixtures) |
+| `pytest backend/tests` | 152 passed on 17 December (offline, fixtures) |
 | `npm run e2e` | 12 passed: 6 journeys on desktop and mobile viewports in Edge, with axe WCAG 2 A/AA checks |

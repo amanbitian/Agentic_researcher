@@ -73,6 +73,8 @@ npm --prefix frontend run e2e
 
 ## Documentation
 
+- [docs/quality-fixes.md](docs/quality-fixes.md): research-quality defects and what was done about each
+
 | Topic | File |
 | --- | --- |
 | Architecture, component contracts, schema, caches | [docs/architecture.md](docs/architecture.md) |

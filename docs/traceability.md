@@ -32,3 +32,4 @@ are in `limitations.md`.
 | Narrow MCP server (6) | `mcp_server.py` | `test_defaults_are_read_only_and_audited`, `test_private_runs_and_library_stay_hidden`, `test_stdio_protocol` |
 | Deletion, backup, restore (6) | `memory/cleanup.py`, `scripts/` | `test_deleting_*`, `test_backup_restores_and_rejects_tampering` |
 | Evaluation harness, frozen split (7) | `scripts/run_evals.py` | 12 gates, `evals/reports/` |
+| Research-quality defects 01–65 | see `quality-fixes.md` | `test_quality.py`, `test_discovery.py`, `test_retrieval_quality.py`, `test_report_quality.py`, `test_model_use.py` |

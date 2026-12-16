@@ -45,6 +45,15 @@ The app unloads only models that its own requests caused to load. Requests turn 
 not to archive prompts. If Studio is unreachable a run pauses at planning without using up its retries; resume it
 when Studio is back. There is no fallback to any other model server.
 
+## Model use and measurement
+
+- `inference.max_concurrency_per_alias = 2` is what the measurement below supported on this machine.
+- `inference.thinking_budgets = { conflict = 1500 }` lets one role reason before answering, with that many extra
+  output tokens. All roles answer directly by default.
+- `retrieval.llm_rerank = false` turns off the model's rating of search results and passages (fewer calls).
+- `python scripts/bench_concurrency.py`, `python scripts/run_verifier_bench.py --live` and
+  `python scripts/export_reviews.py` measure throughput, verification, and export your reviews as test cases.
+
 ## Search providers
 
 General web search needs a SearXNG instance with the JSON format enabled (`deploy/compose.yml`). To run the
