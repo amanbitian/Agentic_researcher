@@ -245,7 +245,10 @@ def test_unrelated_facts_are_not_reported_as_a_disagreement():
     assert not apparently_disagree("UART1 connects the GPS module", "UART3 connects the receiver")
     assert apparently_disagree("The screen draws 8W to 10W", "The screen draws 8W to 12W")
     assert apparently_disagree("The port supports video", "The port does not support video")
-    # The two that reached a real report: a list position is not a figure, and a subcategory is not a denial.
+    # The three that reached a real report: a list position and a model version are not figures, and a
+    # subcategory is not a denial.
+    assert not apparently_disagree("Claude Opus 4.6 could try to spread its objectives to other sessions",
+                                   "Claude Mythos 5 could try to spread its objectives to other sessions")
     assert not apparently_disagree("Integration tests catch wiring failures from failure mode #2",
                                    "End-to-end testing catches wiring failures that slipped past integration tests")
     assert not apparently_disagree(

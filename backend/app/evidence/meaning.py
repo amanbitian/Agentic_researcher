@@ -198,7 +198,10 @@ def apparently_disagree(a: str, b: str) -> bool:
     negation = re.compile(r"\b(?:not|no|never|cannot)\b|n't\b", re.I)
     if bool(negation.search(a)) != bool(negation.search(b)):
         return True
-    figures = [{(d, round(base, 6)) for _, d, base in measurements(text)} for text in (a, b)]
+    # A version number names what is described; it is not a figure measured about it.
+    unversioned = [VERSION_RE.sub(lambda m: m.group(0) if m.group(1).lower() in NOT_A_PRODUCT else m.group(1), text)
+                   for text in (a, b)]
+    figures = [{(d, round(base, 6)) for _, d, base in measurements(text)} for text in unversioned]
     # Each gives a figure of some kind that the other does not: "8 to 10 W" against "8 to 12 W".
     return any({v for d, v in figures[0] - figures[1] if d == kind} and {v for d, v in figures[1] - figures[0] if d == kind}
                for kind in {d for d, _ in figures[0]})
