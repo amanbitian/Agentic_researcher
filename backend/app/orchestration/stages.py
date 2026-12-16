@@ -13,7 +13,7 @@ from app.db.database import dumps, now
 from app.evidence.checks import borrowed_names, numeric_problems
 from app.evidence.meaning import definitions, meaning_problems, versions
 from app.inference.contracts import (CONFLICT, EXTRACTOR, FOLLOWUP, PLANNER, PROMPT_VERSION, VERIFIER,
-                                     ConflictJudgements, Extraction, FollowUp, Plan, Verdicts)
+                                     ConflictJudgements, Extraction, FollowUp, Plan, PlanReview, PLAN_REVIEW, Verdicts)
 from app.inference.gateway import Envelope, InferenceError, untrusted
 from app.ingest.chunker import estimate_tokens
 from app.ingest.fetcher import Cancelled, FetchError
@@ -21,6 +21,7 @@ from app.ingest.parsers import ParseError, Parsed, normalize, parse_isolated
 from app.ingest.store import canonical_key, save_document
 from app.observability.events import cache_get, cache_put, emit
 from app.orchestration.budgets import Budget, BudgetExhausted
+from app.orchestration.intent import drift_problems, personal_subject
 from app.orchestration.runs import RunRequest, current_plan, save_plan
 from app.providers.base import ProviderError, Record
 from app.retrieval.service import terms
@@ -66,11 +67,41 @@ def plan(ctx: Context) -> dict:
             f"Use {'1 to ' + str(limit) if limit <= 3 else '3 to ' + str(limit)} objectives.")
     if ctx.request.date_from:
         user += f"\nOnly developments since {ctx.request.date_from} matter."
-    result, _ = ctx.svc.gateway.complete(ctx.envelope("planner", "reasoning", 2500), PLANNER, user, Plan)
+    if subject := personal_subject(ctx.request.goal):
+        user += (f"\nThe goal is about the user's own {subject}, which web research cannot inspect. Ask what is "
+                 "publicly known that bears on it and how the user can check their own; never plan as if it can be seen.")
+    result, _ = ctx.svc.gateway.complete(ctx.envelope("planner", "reasoning", 3000), PLANNER, user, Plan)
     result.objectives = result.objectives[:limit]
+    result = _audit_plan(ctx, user, result, limit)
     version = save_plan(ctx.svc, ctx.run["id"], result, "model")
     ctx.event("plan_ready", objectives=len(result.objectives), version=version)
     return {"version": version}
+
+
+def _audit_plan(ctx: Context, user: str, plan: Plan, limit: int) -> Plan:
+    """Check the plan against the goal before anything is searched; one revision if it drifted."""
+    problems = drift_problems(ctx.request.goal, plan)
+    outline = "\n".join(f"- {o.question} (needs: {'; '.join(o.requirements) or 'not stated'})" for o in plan.objectives)
+    try:
+        review, _ = ctx.svc.gateway.complete(ctx.envelope("review", "reasoning", 800), PLAN_REVIEW,
+                                             f"Goal: {ctx.request.goal}\nPlan:\n{outline}", PlanReview)
+        if not review.faithful:
+            problems += review.problems
+    except InferenceError as exc:
+        if exc.kind not in ("invalid_output", "context_overflow"):
+            raise
+        ctx.event("plan_audit_skipped", reason=str(exc)[:200])
+    if not problems:
+        ctx.event("plan_audited", problems=0, revised=False)
+        return plan
+    revised, _ = ctx.svc.gateway.complete(
+        ctx.envelope("planner", "reasoning", 3000), PLANNER,
+        user + "\nA first plan had these problems; write it again without them:\n" + "\n".join(
+            f"- {p}" for p in problems[:8]), Plan)
+    revised.objectives = revised.objectives[:limit]
+    better = len(drift_problems(ctx.request.goal, revised)) <= len(drift_problems(ctx.request.goal, plan))
+    ctx.event("plan_audited", problems=len(problems), revised=better, first=[p[:160] for p in problems[:4]])
+    return revised if better else plan
 
 
 def _provider_search(ctx: Context, adapter, query: str) -> tuple[str, dict, list[Record]]:
@@ -676,36 +707,71 @@ def build_limitations(svc, run_id: str, stop_reason: str, request: RunRequest) -
     return out
 
 
-def assemble(svc, run: dict, sections: list[dict], stop_reason: str, *, cancelled_run: bool = False) -> dict:
-    run_id = run["id"]
-    request = RunRequest.model_validate(json.loads(run["request"]))
-    coverage = svc.ledger.coverage(run_id, run["mode"])
+def report_status(coverage: list[dict], sections: list[dict], *, disputed: int, stop_reason: str,
+                  cancelled_run: bool = False) -> tuple[str, dict]:
+    """(status, gate counts). Recomputed on every publish, so a revision cannot keep an outdated verdict."""
     removed = sum(len(s.get("audit", {}).get("removed", [])) for s in sections)
     deterministic = any(s.get("audit", {}).get("assembly") == "deterministic" for s in sections)
-    disputed = svc.db.scalar("SELECT COUNT(*) FROM claims WHERE run_id=? AND status='disputed' AND importance=3", (run_id,))
+    written = {s.get("objective_id") for s in sections if s.get("paragraphs")}
+    missing = [o for o in coverage if o["id"] not in written]
     critical_open = [o for o in coverage if o["importance"] == 3 and o["status"] != "covered"]
+    unmet = sum(len(o["coverage"].get("unmet", [])) for o in coverage)
     if cancelled_run:
         status = "cancelled_with_results"
     elif removed or disputed:
         status = "needs_review"
-    elif critical_open or deterministic or any(o["status"] in ("unanswered",) for o in coverage) or stop_reason != "coverage_met":
+    elif (critical_open or missing or unmet or deterministic or stop_reason != "coverage_met"
+          or any(o["status"] == "unanswered" for o in coverage)):
         status = "partial"
     else:
         status = "complete_under_rubric"
-    parts = [report.key_findings(svc, run_id)] + [s for s in sections if s.get("paragraphs") or s.get("limitations")]
+    return status, {"paragraphs_removed": removed, "critical_objectives_open": len(critical_open),
+                    "sections_missing": len(missing), "requirements_unmet": unmet,
+                    "disputed_critical_claims": disputed, "stop_reason": stop_reason}
+
+
+def _disputed_critical(db, run_id: str) -> int:
+    return db.scalar("SELECT COUNT(*) FROM claims WHERE run_id=? AND status='disputed' AND importance=3", (run_id,))
+
+
+def assemble(svc, run: dict, sections: list[dict], stop_reason: str, *, cancelled_run: bool = False,
+             answer: dict | None = None) -> dict:
+    run_id = run["id"]
+    request = RunRequest.model_validate(json.loads(run["request"]))
+    coverage = svc.ledger.coverage(run_id, run["mode"])
+    status, gates = report_status(coverage, sections, disputed=_disputed_critical(svc.db, run_id),
+                                  stop_reason=stop_reason, cancelled_run=cancelled_run)
+    written = {s.get("objective_id") for s in sections if s.get("paragraphs") or s.get("limitations")}
+    sections = sections + [  # a section that could not be written is shown as missing, never silently dropped
+        {"section_id": o["id"], "objective_id": o["id"], "title": o["question"], "paragraphs": [],
+         "limitations": ["This section could not be written."], "input_hash": "missing"}
+        for o in coverage if o["id"] not in written]
+    parts = ([answer] if answer else []) + [report.key_findings(svc, run_id)] + [
+        s for s in sections if s.get("paragraphs") or s.get("limitations")]
     conflicts = report.disputes_section(svc, run_id)
     if conflicts:
         parts.append(conflicts)
-    audit = {"paragraphs_removed": removed, "critical_objectives_open": len(critical_open),
-             "disputed_critical_claims": disputed, "stop_reason": stop_reason,
+    cited = {c for part in parts for p in part["paragraphs"] for c in p["claim_ids"]}
+    audit = {**gates, **source_metrics(svc.db, run_id, cited),
+             "sentences_removed": sum(s.get("audit", {}).get("sentences_removed", 0) for s in parts if s.get("audit")),
              "queries": svc.db.scalar("SELECT COUNT(*) FROM queries WHERE run_id=?", (run_id,)),
-             "sources_screened": svc.db.scalar("SELECT COUNT(DISTINCT candidate_key) FROM search_results WHERE run_id=?", (run_id,)),
-             "sources_retrieved": svc.db.scalar("SELECT COUNT(*) FROM run_sources WHERE run_id=?", (run_id,)),
              "rounds": run["round"] + 1, "fixture_data": bool(run["fixture"]), "template": request.template}
-    result = report.publish(svc, run_id, parts, status=status,
-                            limitations=build_limitations(svc, run_id, stop_reason, request), audit=audit)
+    limitations = build_limitations(svc, run_id, stop_reason, request)
+    result = report.publish(svc, run_id, parts, status=status, limitations=limitations, audit=audit)
     record_relations(svc, run_id)
     return result
+
+
+def source_metrics(db, run_id: str, cited_claims: set[str]) -> dict:
+    """What was found, what was judged worth reading, what was read and what the report cites."""
+    one = lambda sql: db.scalar(sql, (run_id,))
+    marks = ",".join("?" for _ in cited_claims) or "NULL"
+    cited = db.scalar(f"SELECT COUNT(DISTINCT v.source_id) FROM evidence e JOIN source_versions v "
+                      f"ON v.id=e.source_version_id WHERE e.claim_id IN ({marks})", tuple(cited_claims))
+    return {"sources_discovered": one("SELECT COUNT(DISTINCT candidate_key) FROM search_results WHERE run_id=?"),
+            "sources_screened": one("SELECT COUNT(DISTINCT candidate_key) FROM search_results WHERE run_id=? "
+                                    "AND (relevance IS NOT NULL OR fetch_status!='discovered')"),
+            "sources_retrieved": one("SELECT COUNT(*) FROM run_sources WHERE run_id=?"), "sources_cited": cited}
 
 
 def record_relations(svc, run_id: str) -> None:
@@ -740,6 +806,18 @@ def publish(ctx: Context) -> dict:
     return result
 
 
+def _stored_sections(svc, run_id: str, sections: list[dict]) -> list[dict]:
+    """Published sections keep no audit record; restore what each draft recorded."""
+    out = []
+    for section in sections:
+        if "audit" not in section and section.get("objective_id"):
+            row = svc.db.one("SELECT content FROM section_drafts WHERE run_id=? AND section_id=? "
+                             "ORDER BY created_at DESC LIMIT 1", (run_id, section["objective_id"]))
+            section = {**section, "audit": json.loads(row["content"])["audit"] if row else {}}
+        out.append(section)
+    return out
+
+
 def revise(ctx: Context) -> dict:
     payload = ctx.task["payload"]
     current = report.load(ctx.svc, payload["report_id"])
@@ -758,9 +836,13 @@ def revise(ctx: Context) -> dict:
             sections.append(report.key_findings(ctx.svc, ctx.run["id"]))
         else:
             sections.append(section)
-    status = "needs_review" if fresh["audit"]["removed"] else current["status"]
+    status, gates = report_status(
+        ctx.svc.ledger.coverage(ctx.run["id"], ctx.run["mode"]), _stored_sections(ctx.svc, ctx.run["id"], sections),
+        disputed=_disputed_critical(ctx.db, ctx.run["id"]),
+        stop_reason=current["audit"].get("stop_reason", "coverage_met"))
     result = report.publish(ctx.svc, ctx.run["id"], sections, status=status, limitations=current["limitations"],
-                            audit={**current["audit"], "revised_section": objective["id"]}, note=ctx.task["id"])
+                            audit={**current["audit"], **gates, "revised_section": objective["id"]},
+                            note=ctx.task["id"])
     ctx.event("report_revised", **result)
     return result
 

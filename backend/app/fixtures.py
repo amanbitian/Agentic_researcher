@@ -68,6 +68,12 @@ def _blocks(text: str) -> list[tuple[str, str]]:
 def fake_model(role: str, user: str) -> dict:
     if role == "probe":
         return {"ok": True}
+    if role == "review":
+        return {"faithful": True, "problems": []}
+    if role == "triage":
+        return {"ratings": [{"candidate": label, "score": 2} for label, _ in _blocks(user)]}
+    if role == "audit":
+        return {"checks": [{"sentence": label, "supported": True} for label in re.findall(r"(?m)^(T\d+): ", user)]}
     if role == "planner":
         goal = re.search(r"Goal: (.*)", user).group(1).strip().rstrip("?.")
         return {"objectives": [

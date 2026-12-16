@@ -101,3 +101,49 @@ def test_a_second_opinion_that_disagrees_downgrades_the_claim(svc, start, drive,
     drive()
     statuses = {r["status"] for r in svc.db.all("SELECT status FROM claims WHERE run_id=? AND importance=3", (run["id"],))}
     assert statuses and "supported" not in statuses
+
+
+def test_a_disconfirming_query_is_not_a_duplicate_of_the_plain_one():
+    from app.orchestration.coordinator import is_duplicate_query
+
+    existing = [("Claude sabotaging user projects evidence", "primary")]
+    assert not is_duplicate_query("Claude sabotaging user projects evidence criticism", existing, "counter")
+    assert is_duplicate_query("evidence Claude sabotaging user projects", existing, "counter")
+
+
+def test_a_question_about_the_users_own_things_is_recognised():
+    from app.orchestration.intent import personal_subject
+
+    assert personal_subject("Is Claude sabotaging my project?") == "project"
+    assert not personal_subject("How does Q4 quantization affect accuracy?")
+
+
+def test_a_plan_that_drops_what_the_goal_names_is_reported():
+    from app.inference.contracts import Plan
+    from app.orchestration.intent import drift_problems
+
+    plan = Plan(objectives=[{"question": "What is the general history of software testing?",
+                             "queries": [{"text": "software testing history"}]}])
+    found = drift_problems("How does the Aurora model handle Q4 quantization?", plan)
+    assert any("Aurora" in p for p in found) and any("shares nothing" in p for p in found)
+
+
+def test_a_report_missing_a_section_or_a_requirement_is_not_complete():
+    from app.orchestration.stages import report_status
+
+    coverage = [{"id": "o1", "importance": 2, "status": "covered", "coverage": {"unmet": []}},
+                {"id": "o2", "importance": 1, "status": "covered", "coverage": {"unmet": []}}]
+    section = lambda i: {"objective_id": i, "paragraphs": [{}], "audit": {"removed": []}}
+    done = dict(disputed=0, stop_reason="coverage_met")
+    assert report_status(coverage, [section("o1"), section("o2")], **done)[0] == "complete_under_rubric"
+    assert report_status(coverage, [section("o1")], **done)[0] == "partial"
+    coverage[1]["coverage"]["unmet"] = ["a figure"]
+    assert report_status(coverage, [section("o1"), section("o2")], **done)[0] == "partial"
+
+
+def test_the_plan_is_audited_and_requirements_are_stored(svc, start, drive):
+    run = start()
+    drive()
+    events = [r["type"] for r in svc.db.all("SELECT type FROM events WHERE run_id=?", (run["id"],))]
+    assert "plan_audited" in events
+    assert svc.db.scalar("SELECT COUNT(*) FROM objectives WHERE run_id=? AND requirements IS NOT NULL", (run["id"],))

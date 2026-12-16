@@ -20,20 +20,27 @@ def run_limits(run: dict) -> dict:
     return limits_for(run["mode"], json.loads(run["request"]).get("budgets"))
 
 
-def is_duplicate_query(text: str, existing: list[str]) -> bool:
+def is_duplicate_query(text: str, existing: list, intent: str = "") -> bool:
+    """Same words is a duplicate. Nearly the same words is one only for the same intent: "X criticism" asked to
+    disconfirm is not the query "X"."""
     new = set(terms(text))
     if not new:
         return True
-    return any(len(new & set(terms(old))) / len(new | set(terms(old))) >= 0.8 for old in existing)
+    for item in existing:
+        old_text, old_intent = item if isinstance(item, tuple) else (item, intent)
+        old = set(terms(old_text))
+        if new == old or (old_intent == intent and len(new & old) / len(new | old) >= 0.8):
+            return True
+    return False
 
 
 def add_queries(svc, run: dict, queries: list[dict], round_: int, cap: int) -> int:
-    existing = [r["text"] for r in svc.db.all("SELECT text FROM queries WHERE run_id=?", (run["id"],))]
+    existing = [(r["text"], r["intent"]) for r in svc.db.all("SELECT text,intent FROM queries WHERE run_id=?", (run["id"],))]
     added = 0
     for query in queries:
         if added >= cap:
             break
-        if is_duplicate_query(query["text"], existing):
+        if is_duplicate_query(query["text"], existing, query["intent"]):
             continue
         query_id = new_id("q")
         svc.db.insert("queries", {"id": query_id, "run_id": run["id"], "objective_id": query.get("objective_id"),
@@ -41,7 +48,7 @@ def add_queries(svc, run: dict, queries: list[dict], round_: int, cap: int) -> i
                                   "norm": " ".join(terms(query["text"])), "status": "pending", "created_at": now()})
         queue.enqueue(svc.db, run["id"], "search", [query_id], {"query_id": query_id}, round_=round_,
                       objective_id=query.get("objective_id"))
-        existing.append(query["text"])
+        existing.append((query["text"], query["intent"]))
         added += 1
     return added
 
@@ -56,6 +63,11 @@ def _start_search(svc, run: dict, limits: dict) -> int:
     lists = [[{**q, "objective_id": o["id"]} for q in saved["objectives"][i]["queries"]] for i, o in enumerate(objectives)]
     # Round-robin so a tight query budget still reaches every objective.
     queries = [items[depth] for depth in range(6) for items in lists if depth < len(items)]
+    # Each competing explanation gets its own search, so the plan does not only look for one of them.
+    for n, hypothesis in enumerate(saved.get("hypotheses", [])[:3]):
+        if objectives:
+            queries.insert(len(lists) + n, {"text": hypothesis[:300], "intent": "alternative",
+                                           "objective_id": objectives[n % len(objectives)]["id"]})
     budget = Budget(svc.db, run["id"], limits)
     share = 1.0 if limits["rounds"] <= 1 else 0.65
     cap = max(min(len(lists), int(budget.remaining("queries"))), int(budget.remaining("queries") * share))
