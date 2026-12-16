@@ -42,6 +42,11 @@ class SearXNG(Adapter):
     def search(self, query: str, limit: int, *, page: int = 1) -> list[Record]:
         data = self.request("GET", self.config.base_url.rstrip("/") + "/search",
                             params={"q": query, "format": "json", **({"pageno": page} if page > 1 else {})}).json()
+        # An empty answer while engines refuse is a failed search, not a search that found nothing.
+        blocked = data.get("unresponsive_engines") or []
+        if not data["results"] and blocked:
+            raise ProviderError(self.name, "no search engine answered: " + ", ".join(
+                f"{clean(entry[0], 40)} ({clean(entry[-1], 60)})" for entry in blocked[:5]), kind="blocked")
         return [Record(self.name, query, (page - 1) * limit + i + 1, url=r.get("url", ""), title=clean(r.get("title")),
                        snippet=clean(r.get("content")), published=clean(r.get("publishedDate"), 40))
                 for i, r in enumerate(data["results"][:limit])]

@@ -1,10 +1,14 @@
 """Regression tests for search, fetching and document handling."""
 import httpx
-from conftest import run_row
+import pytest
+from conftest import make_settings, run_row
 
+from app import fixtures
 from app.ingest.discovery import access_level, primary_links, title_mismatch
 from app.ingest.parsers import parse_html
+from app.providers.base import ProviderError
 from app.providers.routing import route
+from app.services import Services
 
 
 class Named:
@@ -79,3 +83,22 @@ def test_a_download_that_failed_recoverably_is_tried_again(svc, start, drive, ho
     drive()
     assert seen and svc.db.scalar("SELECT COUNT(*) FROM run_sources WHERE run_id=?", (run["id"],))
     assert max(seen.values()) >= 2
+
+
+def test_a_search_whose_engines_all_refused_is_a_failure(tmp_path):
+    def answer(results):
+        return lambda request: httpx.Response(200, json={
+            "results": results, "unresponsive_engines": [["duckduckgo", "CAPTCHA"], ["google", "too many requests"]]})
+
+    for results, expected in (([], None), ([{"url": "https://example.com/a", "title": "A"}], 1)):
+        service = Services(make_settings(tmp_path / str(len(results))), transport=httpx.MockTransport(answer(results)),
+                           resolver=fixtures.resolver)
+        try:
+            adapter = service.adapters["searxng"]
+            if expected is None:
+                with pytest.raises(ProviderError, match="no search engine answered: duckduckgo"):
+                    adapter.search("anything", 5)
+            else:
+                assert len(adapter.search("anything", 5)) == expected
+        finally:
+            service.db.close()
